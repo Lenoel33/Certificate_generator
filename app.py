@@ -150,7 +150,15 @@ def draw_field(image: Image.Image, text: str, settings: Dict) -> Image.Image:
     return output
 
 
-def render_certificate(template: Image.Image, row: pd.Series, mappings: Dict, settings: Dict) -> Image.Image:
+def render_certificate(
+    template: Image.Image,
+    row: pd.Series,
+    mappings: Dict,
+    settings: Dict,
+    coordinator_signature: Optional[Image.Image] = None,
+    representative_signature: Optional[Image.Image] = None,
+    signature_settings: Optional[Dict] = None,
+) -> Image.Image:
     result = template.copy().convert("RGB")
     for field_key in ["name", "course", "date", "certificate_number"]:
         column = mappings.get(field_key)
@@ -159,7 +167,53 @@ def render_certificate(template: Image.Image, row: pd.Series, mappings: Dict, se
             if pd.isna(value):
                 value = ""
             result = draw_field(result, str(value).strip(), settings[field_key])
+
+    signature_settings = signature_settings or {}
+    result = add_signature(
+        result, coordinator_signature, signature_settings.get("coordinator", {"enabled": False})
+    )
+    result = add_signature(
+        result, representative_signature, signature_settings.get("representative", {"enabled": False})
+    )
     return result
+
+
+def add_signature(image: Image.Image, signature: Optional[Image.Image], settings: Dict) -> Image.Image:
+    """Place a transparent signature image on the certificate."""
+    if signature is None or not settings.get("enabled", True):
+        return image
+
+    output = image.copy().convert("RGBA")
+    sig = signature.copy().convert("RGBA")
+
+    target_width = max(20, int(output.width * settings["width"] / 100))
+    ratio = target_width / sig.width
+    target_height = max(10, int(sig.height * ratio))
+    sig = sig.resize((target_width, target_height), Image.Resampling.LANCZOS)
+
+    if settings.get("opacity", 100) < 100:
+        alpha = sig.getchannel("A").point(lambda value: int(value * settings["opacity"] / 100))
+        sig.putalpha(alpha)
+
+    center_x = int(output.width * settings["x"] / 100)
+    center_y = int(output.height * settings["y"] / 100)
+    left = center_x - target_width // 2
+    top = center_y - target_height // 2
+    output.alpha_composite(sig, (left, top))
+    return output.convert("RGB")
+
+
+def signature_controls(label: str, key: str, defaults: Dict) -> Dict:
+    with st.expander(label, expanded=False):
+        enabled = st.checkbox("Show signature", value=True, key=f"v4_{key}_enabled")
+        c1, c2 = st.columns(2)
+        with c1:
+            x = st.slider("Horizontal position (%)", 0.0, 100.0, defaults["x"], 0.5, key=f"v4_{key}_x")
+            width = st.slider("Signature width (%)", 3.0, 40.0, defaults["width"], 0.5, key=f"v4_{key}_width")
+        with c2:
+            y = st.slider("Vertical position (%)", 0.0, 100.0, defaults["y"], 0.5, key=f"v4_{key}_y")
+            opacity = st.slider("Opacity (%)", 10, 100, defaults.get("opacity", 100), 5, key=f"v4_{key}_opacity")
+    return {"enabled": enabled, "x": x, "y": y, "width": width, "opacity": opacity}
 
 
 def image_to_png_bytes(image: Image.Image) -> bytes:
@@ -211,25 +265,25 @@ def build_zip(records, output_format: str) -> bytes:
 
 def field_controls(label: str, key: str, defaults: Dict) -> Dict:
     with st.expander(label, expanded=(key == "name")):
-        enabled = st.checkbox("Show this field", value=defaults["enabled"], key=f"v3_{key}_enabled")
+        enabled = st.checkbox("Show this field", value=defaults["enabled"], key=f"v4_{key}_enabled")
         c1, c2 = st.columns(2)
         with c1:
-            x = st.slider("Horizontal position (%)", 0.0, 100.0, defaults["x"], 0.5, key=f"v3_{key}_x")
-            font_size = st.slider("Font size", 16, 180, defaults["font_size"], key=f"v3_{key}_size")
-            font = st.selectbox("Font", ["Times New Roman", "Arial", "DejaVu Sans"], key=f"v3_{key}_font")
+            x = st.slider("Horizontal position (%)", 0.0, 100.0, defaults["x"], 0.5, key=f"v4_{key}_x")
+            font_size = st.slider("Font size", 16, 180, defaults["font_size"], key=f"v4_{key}_size")
+            font = st.selectbox("Font", ["Times New Roman", "Arial", "DejaVu Sans"], key=f"v4_{key}_font")
         with c2:
-            y = st.slider("Vertical position (%)", 0.0, 100.0, defaults["y"], 0.5, key=f"v3_{key}_y")
-            max_width = st.slider("Maximum width (%)", 10.0, 95.0, defaults["max_width"], 1.0, key=f"v3_{key}_width")
-            bold = st.checkbox("Bold", value=defaults["bold"], key=f"v3_{key}_bold")
+            y = st.slider("Vertical position (%)", 0.0, 100.0, defaults["y"], 0.5, key=f"v4_{key}_y")
+            max_width = st.slider("Maximum width (%)", 10.0, 95.0, defaults["max_width"], 1.0, key=f"v4_{key}_width")
+            bold = st.checkbox("Bold", value=defaults["bold"], key=f"v4_{key}_bold")
 
-        color_hex = st.color_picker("Text colour", defaults["color"], key=f"v3_{key}_color")
-        cover = st.checkbox("Cover placeholder text on template", value=defaults["cover"], key=f"v3_{key}_cover")
-        cover_color_hex = st.color_picker("Placeholder cover colour", defaults["cover_color"], key=f"v3_{key}_cover_color")
+        color_hex = st.color_picker("Text colour", defaults["color"], key=f"v4_{key}_color")
+        cover = st.checkbox("Cover placeholder text on template", value=defaults["cover"], key=f"v4_{key}_cover")
+        cover_color_hex = st.color_picker("Placeholder cover colour", defaults["cover_color"], key=f"v4_{key}_cover_color")
         p1, p2 = st.columns(2)
         with p1:
-            cover_width = st.slider("Placeholder cover width (%)", 5.0, 95.0, defaults["cover_width"], 0.5, key=f"v3_{key}_cover_width")
+            cover_width = st.slider("Placeholder cover width (%)", 5.0, 95.0, defaults["cover_width"], 0.5, key=f"v4_{key}_cover_width")
         with p2:
-            cover_height = st.slider("Placeholder cover height (%)", 1.0, 15.0, defaults["cover_height"], 0.25, key=f"v3_{key}_cover_height")
+            cover_height = st.slider("Placeholder cover height (%)", 1.0, 15.0, defaults["cover_height"], 0.25, key=f"v4_{key}_cover_height")
 
     return {
         "enabled": enabled,
@@ -252,7 +306,16 @@ with st.sidebar:
     data_file = st.file_uploader("Participant list", type=["xlsx", "xls", "csv"])
     template_file = st.file_uploader("Certificate template", type=["png", "jpg", "jpeg"])
 
-    st.header("2. Output")
+    st.header("2. Upload signatures")
+    st.caption("PNG files with transparent backgrounds work best.")
+    coordinator_file = st.file_uploader(
+        "Programme Coordinator signature", type=["png", "jpg", "jpeg"], key="coordinator_signature"
+    )
+    representative_file = st.file_uploader(
+        "Organisation Representative signature", type=["png", "jpg", "jpeg"], key="representative_signature"
+    )
+
+    st.header("3. Output")
     output_format = st.radio("Certificate format", ["PDF", "PNG"], horizontal=True)
     remove_duplicates = st.checkbox("Remove duplicate names", value=True)
     skip_blank_names = st.checkbox("Skip blank names", value=True)
@@ -264,6 +327,8 @@ if not data_file or not template_file:
 try:
     df = load_table(data_file)
     template = Image.open(template_file).convert("RGB")
+    coordinator_signature = Image.open(coordinator_file).convert("RGBA") if coordinator_file else None
+    representative_signature = Image.open(representative_file).convert("RGBA") if representative_file else None
 except Exception as exc:
     st.error(f"Could not read the uploaded files: {exc}")
     st.stop()
@@ -319,6 +384,21 @@ settings = {
     "certificate_number": field_controls("Certificate number", "certificate_number", defaults["certificate_number"]),
 }
 
+st.subheader("3. Position and size signatures")
+st.caption("Upload either or both signatures in the sidebar. Transparent PNG signatures provide the cleanest result.")
+signature_defaults = {
+    "coordinator": {"x": 25.0, "y": 83.0, "width": 16.0, "opacity": 100},
+    "representative": {"x": 75.0, "y": 83.0, "width": 16.0, "opacity": 100},
+}
+signature_settings = {
+    "coordinator": signature_controls(
+        "Programme Coordinator signature", "coordinator", signature_defaults["coordinator"]
+    ),
+    "representative": signature_controls(
+        "Organisation Representative signature", "representative", signature_defaults["representative"]
+    ),
+}
+
 mappings = {
     "name": name_column,
     "course": course_column,
@@ -326,12 +406,20 @@ mappings = {
     "certificate_number": cert_column,
 }
 
-st.subheader("3. Certificate preview")
+st.subheader("4. Certificate preview")
 preview_labels = [f"{i + 1}. {row[name_column]}" for i, row in working_df.iterrows()]
 preview_choice = st.selectbox("Preview participant", preview_labels)
 preview_index = preview_labels.index(preview_choice)
 preview_row = working_df.iloc[preview_index]
-preview_image = render_certificate(template, preview_row, mappings, settings)
+preview_image = render_certificate(
+    template,
+    preview_row,
+    mappings,
+    settings,
+    coordinator_signature,
+    representative_signature,
+    signature_settings,
+)
 st.image(preview_image, use_container_width=True)
 st.caption(f"Preview font loaded at approximately {settings['name']['font_size']} px. If the old preview remains, refresh the page once.")
 
@@ -343,7 +431,15 @@ if st.button("Generate certificates", type="primary", use_container_width=True):
     images = []
 
     for index, (_, row) in enumerate(working_df.iterrows(), start=1):
-        cert = render_certificate(template, row, mappings, settings)
+        cert = render_certificate(
+            template,
+            row,
+            mappings,
+            settings,
+            coordinator_signature,
+            representative_signature,
+            signature_settings,
+        )
         person_name = str(row[name_column]).strip()
         filename = f"Certificate_{safe_filename(person_name)}"
         records.append((filename, cert))
