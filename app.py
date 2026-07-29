@@ -103,12 +103,30 @@ def load_template(uploaded_file) -> Image.Image:
         ) from exc
 
 
-def clean_text_value(value: str, remove_question_marks: bool = True) -> str:
-    """Clean spreadsheet artefacts while preserving normal names and spacing."""
+def clean_text_value(
+    value: str,
+    remove_question_marks: bool = True,
+    extract_name_only: bool = False,
+) -> str:
+    """Clean uploaded text and optionally retain only the name before a phone number."""
     text = "" if value is None else str(value)
     text = text.replace("\u00a0", " ").strip()
+
     if remove_question_marks:
         text = text.replace("?", "").replace("�", "")
+
+    if extract_name_only:
+        # Singapore numbers may appear as 96933439, +65 9693 3439,
+        # 65-9693-3439, or with spaces/hyphens. Everything from the first
+        # detected phone number onward is removed, including a location suffix.
+        phone_pattern = re.compile(
+            r"(?:\s|^)(?:(?:\+?65)[\s.-]*)?[689]\d{3}[\s.-]*\d{4}(?:\s|$)",
+            flags=re.IGNORECASE,
+        )
+        match = phone_pattern.search(text)
+        if match:
+            text = text[: match.start()].strip(" ,;|-/")
+
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
@@ -411,6 +429,14 @@ with st.sidebar:
         value=True,
         help="Removes both ? and the replacement character � from participant names.",
     )
+    extract_name_only = st.checkbox(
+        "Keep only the name before a phone number",
+        value=True,
+        help=(
+            "Example: 'Koh Guek Ngoo 96933439 Bukit Batok' becomes "
+            "'Koh Guek Ngoo'. Text after the detected phone number is removed."
+        ),
+    )
 
 if not data_file or not template_file:
     st.info("Upload a participant data file and a certificate image/PDF template to begin.")
@@ -447,7 +473,11 @@ if name_column == "Do not use":
 
 working_df = df.copy()
 working_df[name_column] = working_df[name_column].apply(
-    lambda value: clean_text_value(value, remove_question_marks)
+    lambda value: clean_text_value(
+        value,
+        remove_question_marks=remove_question_marks,
+        extract_name_only=extract_name_only,
+    )
 )
 if skip_blank_names:
     working_df = working_df[~working_df[name_column].isin(["", "nan", "None", "NaT"])]
@@ -461,8 +491,13 @@ if working_df.empty:
 
 st.dataframe(working_df.head(10), use_container_width=True, hide_index=True)
 
+cleaning_notes = []
 if remove_question_marks:
-    st.caption("Question marks and unreadable replacement characters are removed from names automatically.")
+    cleaning_notes.append("question marks and unreadable replacement characters")
+if extract_name_only:
+    cleaning_notes.append("phone numbers and all text after them")
+if cleaning_notes:
+    st.caption("Name cleaning removes " + " and ".join(cleaning_notes) + ".")
 
 st.subheader("2. Position and format each field")
 st.caption("The supplied PNG has visible {{NAME}}, {{COURSE}}, and other placeholders. Keep 'Cover placeholder text' enabled to hide them before adding the real values.")
@@ -537,7 +572,11 @@ if st.button("Generate certificates", type="primary", use_container_width=True):
             representative_signature,
             signature_settings,
         )
-        person_name = clean_text_value(row[name_column], remove_question_marks)
+        person_name = clean_text_value(
+            row[name_column],
+            remove_question_marks=remove_question_marks,
+            extract_name_only=extract_name_only,
+        )
         filename = f"Certificate_{safe_filename(person_name)}"
         records.append((filename, cert))
         images.append(cert)
