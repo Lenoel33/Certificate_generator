@@ -1,36 +1,31 @@
-# Bulk Certificate Generator
+# Bulk Certificate Generator v5
 
-A Streamlit website that generates certificates from an Excel or CSV participant list.
+A Streamlit website that generates certificates from participant files and image/PDF templates.
 
-## Features
+## Supported participant files
 
-- Upload Excel or CSV participant lists
-- Upload PNG or JPG certificate templates
-- Select the participant-name column
-- Adjust name position, font, size, width, and colour
-- Preview certificates before generation
-- Automatically reduce font size for long names
-- Remove duplicate names and skip blanks
-- Export individual certificates as PDF or PNG in a ZIP file
-- Export all certificates in one combined PDF
-- No database required
+- Excel: `.xlsx`, `.xls`, `.xlsm`, `.ods`
+- Delimited text: `.csv`, `.tsv`, `.tab`, `.txt`
+- JSON: `.json`
+- Word tables: `.docx`
+- PDF tables: `.pdf`
 
-## Run locally
+## Supported certificate templates
+
+- Images: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff`
+- PDF: first page of a `.pdf`
+
+PowerPoint, Word certificate layouts, scanned participant lists, and arbitrary unstructured files cannot be interpreted reliably without conversion. Export those templates as PNG or PDF first.
+
+## New in v5
+
+- Removes `?` and `�` from participant names automatically.
+- Accepts a wider range of participant-list and template formats.
+- Retains independent Programme Coordinator and Organisation Representative signature uploads.
+
+## Run
 
 ```bash
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
-
-## Deploy on Streamlit Community Cloud
-
-1. Create a GitHub repository.
-2. Upload `app.py`, `requirements.txt`, and `README.md`.
-3. Sign in to Streamlit Community Cloud.
-4. Create a new app and select the repository.
-5. Set the main file path to `app.py`.
-6. Deploy.
-
-## Recommended template
-
-Use a high-resolution PNG or JPG certificate template with an empty area where the participant name should appear.

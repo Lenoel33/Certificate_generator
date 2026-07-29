@@ -3,6 +3,8 @@ import os
 import re
 import glob
 import zipfile
+import json
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -24,12 +26,91 @@ def safe_filename(value: str) -> str:
 
 
 def load_table(uploaded_file) -> pd.DataFrame:
+    """Read participant data from common structured file formats."""
     name = uploaded_file.name.lower()
+    raw = uploaded_file.getvalue()
+    buffer = io.BytesIO(raw)
+
     if name.endswith(".csv"):
-        return pd.read_csv(uploaded_file)
-    if name.endswith((".xlsx", ".xls")):
-        return pd.read_excel(uploaded_file)
-    raise ValueError("Please upload a CSV or Excel file.")
+        return pd.read_csv(buffer, sep=None, engine="python")
+    if name.endswith((".tsv", ".tab")):
+        return pd.read_csv(buffer, sep="\t")
+    if name.endswith(".txt"):
+        # Automatically detect comma, tab, semicolon, or pipe-delimited text.
+        return pd.read_csv(buffer, sep=None, engine="python")
+    if name.endswith((".xlsx", ".xls", ".xlsm", ".ods")):
+        return pd.read_excel(buffer)
+    if name.endswith(".json"):
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+            if isinstance(data, dict):
+                # Common JSON structures: {"participants": [...]}, {"data": [...]}, etc.
+                for value in data.values():
+                    if isinstance(value, list):
+                        data = value
+                        break
+            return pd.json_normalize(data)
+        except Exception:
+            buffer.seek(0)
+            return pd.read_json(buffer)
+    if name.endswith(".docx"):
+        from docx import Document
+        document = Document(buffer)
+        if not document.tables:
+            raise ValueError("The Word file does not contain a table.")
+        table = document.tables[0]
+        rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+        if len(rows) < 2:
+            raise ValueError("The Word table does not contain participant rows.")
+        return pd.DataFrame(rows[1:], columns=rows[0])
+    if name.endswith(".pdf"):
+        import pdfplumber
+        tables = []
+        with pdfplumber.open(buffer) as pdf:
+            for page in pdf.pages:
+                extracted = page.extract_tables()
+                if extracted:
+                    tables.extend(extracted)
+        if not tables:
+            raise ValueError("No readable table was found in the PDF participant file.")
+        rows = tables[0]
+        header = [str(value or "").strip() for value in rows[0]]
+        body = rows[1:]
+        return pd.DataFrame(body, columns=header)
+
+    raise ValueError(
+        "Unsupported participant file. Use Excel, CSV, TSV, TXT, JSON, ODS, DOCX table, or PDF table."
+    )
+
+
+def load_template(uploaded_file) -> Image.Image:
+    """Read an image template or render the first page of a PDF template."""
+    name = uploaded_file.name.lower()
+    raw = uploaded_file.getvalue()
+    if name.endswith(".pdf"):
+        import fitz
+        document = fitz.open(stream=raw, filetype="pdf")
+        if document.page_count == 0:
+            raise ValueError("The PDF template has no pages.")
+        page = document.load_page(0)
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), alpha=False)
+        return Image.frombytes("RGB", [pixmap.width, pixmap.height], pixmap.samples)
+    try:
+        return Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception as exc:
+        raise ValueError(
+            "Unsupported template. Use PNG, JPG, JPEG, WEBP, BMP, TIFF, or a one-page PDF."
+        ) from exc
+
+
+def clean_text_value(value: str, remove_question_marks: bool = True) -> str:
+    """Clean spreadsheet artefacts while preserving normal names and spacing."""
+    text = "" if value is None else str(value)
+    text = text.replace("\u00a0", " ").strip()
+    if remove_question_marks:
+        text = text.replace("?", "").replace("�", "")
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
 
 
 def get_font(font_size: int, font_choice: str, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -303,8 +384,14 @@ def field_controls(label: str, key: str, defaults: Dict) -> Dict:
 
 with st.sidebar:
     st.header("1. Upload files")
-    data_file = st.file_uploader("Participant list", type=["xlsx", "xls", "csv"])
-    template_file = st.file_uploader("Certificate template", type=["png", "jpg", "jpeg"])
+    data_file = st.file_uploader(
+        "Participant list",
+        help="Supported: XLSX, XLS, XLSM, ODS, CSV, TSV, TXT, JSON, DOCX tables, and PDF tables.",
+    )
+    template_file = st.file_uploader(
+        "Certificate template",
+        help="Supported: PNG, JPG, JPEG, WEBP, BMP, TIFF, and the first page of a PDF.",
+    )
 
     st.header("2. Upload signatures")
     st.caption("PNG files with transparent backgrounds work best.")
@@ -319,14 +406,19 @@ with st.sidebar:
     output_format = st.radio("Certificate format", ["PDF", "PNG"], horizontal=True)
     remove_duplicates = st.checkbox("Remove duplicate names", value=True)
     skip_blank_names = st.checkbox("Skip blank names", value=True)
+    remove_question_marks = st.checkbox(
+        "Remove question marks from names",
+        value=True,
+        help="Removes both ? and the replacement character � from participant names.",
+    )
 
 if not data_file or not template_file:
-    st.info("Upload both a participant Excel/CSV file and a PNG/JPG certificate template to begin.")
+    st.info("Upload a participant data file and a certificate image/PDF template to begin.")
     st.stop()
 
 try:
     df = load_table(data_file)
-    template = Image.open(template_file).convert("RGB")
+    template = load_template(template_file)
     coordinator_signature = Image.open(coordinator_file).convert("RGBA") if coordinator_file else None
     representative_signature = Image.open(representative_file).convert("RGBA") if representative_file else None
 except Exception as exc:
@@ -354,7 +446,9 @@ if name_column == "Do not use":
     st.stop()
 
 working_df = df.copy()
-working_df[name_column] = working_df[name_column].fillna("").astype(str).str.strip()
+working_df[name_column] = working_df[name_column].apply(
+    lambda value: clean_text_value(value, remove_question_marks)
+)
 if skip_blank_names:
     working_df = working_df[~working_df[name_column].isin(["", "nan", "None", "NaT"])]
 if remove_duplicates:
@@ -366,6 +460,9 @@ if working_df.empty:
     st.stop()
 
 st.dataframe(working_df.head(10), use_container_width=True, hide_index=True)
+
+if remove_question_marks:
+    st.caption("Question marks and unreadable replacement characters are removed from names automatically.")
 
 st.subheader("2. Position and format each field")
 st.caption("The supplied PNG has visible {{NAME}}, {{COURSE}}, and other placeholders. Keep 'Cover placeholder text' enabled to hide them before adding the real values.")
@@ -440,7 +537,7 @@ if st.button("Generate certificates", type="primary", use_container_width=True):
             representative_signature,
             signature_settings,
         )
-        person_name = str(row[name_column]).strip()
+        person_name = clean_text_value(row[name_column], remove_question_marks)
         filename = f"Certificate_{safe_filename(person_name)}"
         records.append((filename, cert))
         images.append(cert)
