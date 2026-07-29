@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import glob
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
@@ -32,26 +33,58 @@ def load_table(uploaded_file) -> pd.DataFrame:
 
 
 def get_font(font_size: int, font_choice: str, bold: bool = False) -> ImageFont.FreeTypeFont:
+    """Load a scalable font reliably on local computers and Streamlit Cloud."""
     if font_choice == "Times New Roman":
-        candidates = [
-            "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman_Bold.ttf" if bold else "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman.ttf",
-            "/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf",
+        filenames = [
+            "DejaVuSerif-Bold.ttf" if bold else "DejaVuSerif.ttf",
+            "LiberationSerif-Bold.ttf" if bold else "LiberationSerif-Regular.ttf",
+            "timesbd.ttf" if bold else "times.ttf",
         ]
     elif font_choice == "Arial":
-        candidates = [
-            "/usr/share/fonts/truetype/msttcorefonts/Arial_Bold.ttf" if bold else "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        filenames = [
+            "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
+            "LiberationSans-Bold.ttf" if bold else "LiberationSans-Regular.ttf",
+            "arialbd.ttf" if bold else "arial.ttf",
         ]
     else:
-        candidates = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        filenames = [
+            "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
+            "LiberationSans-Bold.ttf" if bold else "LiberationSans-Regular.ttf",
         ]
 
-    for path in candidates:
-        if os.path.exists(path):
-            return ImageFont.truetype(path, font_size)
-    return ImageFont.load_default()
+    # Pillow commonly bundles DejaVu fonts and can resolve them by filename.
+    for filename in filenames:
+        try:
+            return ImageFont.truetype(filename, font_size)
+        except OSError:
+            pass
+
+    # Search common Linux and Windows font locations.
+    roots = [
+        "/usr/share/fonts",
+        "/usr/local/share/fonts",
+        os.path.expanduser("~/.fonts"),
+        "C:/Windows/Fonts",
+    ]
+    for root in roots:
+        for filename in filenames:
+            matches = glob.glob(os.path.join(root, "**", filename), recursive=True)
+            if matches:
+                try:
+                    return ImageFont.truetype(matches[0], font_size)
+                except OSError:
+                    continue
+
+    # Last scalable fallback shipped with ReportLab on many deployments.
+    try:
+        import reportlab
+        reportlab_fonts = os.path.join(os.path.dirname(reportlab.__file__), "fonts")
+        fallback = "VeraBd.ttf" if bold else "Vera.ttf"
+        return ImageFont.truetype(os.path.join(reportlab_fonts, fallback), font_size)
+    except Exception as exc:
+        raise RuntimeError(
+            "No scalable font could be loaded. Install DejaVu Sans or Liberation fonts."
+        ) from exc
 
 
 def fit_font(draw, text, preferred_size, max_width, font_choice, bold=False, min_size=18):
@@ -93,14 +126,16 @@ def draw_field(image: Image.Image, text: str, settings: Dict) -> Image.Image:
     text_height = bbox[3] - bbox[1]
 
     if settings["cover"]:
-        padding_x = int(output.width * settings["cover_pad_x"] / 100)
-        padding_y = int(output.height * settings["cover_pad_y"] / 100)
+        # Cover a fixed band around the placeholder. This does not depend on
+        # the generated text size and therefore fully removes {{NAME}}, etc.
+        cover_width = int(output.width * settings["cover_width"] / 100)
+        cover_height = int(output.height * settings["cover_height"] / 100)
         draw.rectangle(
             (
-                x - max(text_width // 2 + padding_x, max_width // 2),
-                y - text_height // 2 - padding_y,
-                x + max(text_width // 2 + padding_x, max_width // 2),
-                y + text_height // 2 + padding_y,
+                x - cover_width // 2,
+                y - cover_height // 2,
+                x + cover_width // 2,
+                y + cover_height // 2,
             ),
             fill=settings["cover_color"],
         )
@@ -176,25 +211,25 @@ def build_zip(records, output_format: str) -> bytes:
 
 def field_controls(label: str, key: str, defaults: Dict) -> Dict:
     with st.expander(label, expanded=(key == "name")):
-        enabled = st.checkbox("Show this field", value=defaults["enabled"], key=f"{key}_enabled")
+        enabled = st.checkbox("Show this field", value=defaults["enabled"], key=f"v3_{key}_enabled")
         c1, c2 = st.columns(2)
         with c1:
-            x = st.slider("Horizontal position (%)", 0.0, 100.0, defaults["x"], 0.5, key=f"{key}_x")
-            font_size = st.slider("Font size", 16, 180, defaults["font_size"], key=f"{key}_size")
-            font = st.selectbox("Font", ["Times New Roman", "Arial", "DejaVu Sans"], key=f"{key}_font")
+            x = st.slider("Horizontal position (%)", 0.0, 100.0, defaults["x"], 0.5, key=f"v3_{key}_x")
+            font_size = st.slider("Font size", 16, 180, defaults["font_size"], key=f"v3_{key}_size")
+            font = st.selectbox("Font", ["Times New Roman", "Arial", "DejaVu Sans"], key=f"v3_{key}_font")
         with c2:
-            y = st.slider("Vertical position (%)", 0.0, 100.0, defaults["y"], 0.5, key=f"{key}_y")
-            max_width = st.slider("Maximum width (%)", 10.0, 95.0, defaults["max_width"], 1.0, key=f"{key}_width")
-            bold = st.checkbox("Bold", value=defaults["bold"], key=f"{key}_bold")
+            y = st.slider("Vertical position (%)", 0.0, 100.0, defaults["y"], 0.5, key=f"v3_{key}_y")
+            max_width = st.slider("Maximum width (%)", 10.0, 95.0, defaults["max_width"], 1.0, key=f"v3_{key}_width")
+            bold = st.checkbox("Bold", value=defaults["bold"], key=f"v3_{key}_bold")
 
-        color_hex = st.color_picker("Text colour", defaults["color"], key=f"{key}_color")
-        cover = st.checkbox("Cover placeholder text on template", value=defaults["cover"], key=f"{key}_cover")
-        cover_color_hex = st.color_picker("Placeholder cover colour", defaults["cover_color"], key=f"{key}_cover_color")
+        color_hex = st.color_picker("Text colour", defaults["color"], key=f"v3_{key}_color")
+        cover = st.checkbox("Cover placeholder text on template", value=defaults["cover"], key=f"v3_{key}_cover")
+        cover_color_hex = st.color_picker("Placeholder cover colour", defaults["cover_color"], key=f"v3_{key}_cover_color")
         p1, p2 = st.columns(2)
         with p1:
-            cover_pad_x = st.slider("Cover horizontal padding (%)", 0.0, 5.0, defaults["cover_pad_x"], 0.1, key=f"{key}_padx")
+            cover_width = st.slider("Placeholder cover width (%)", 5.0, 95.0, defaults["cover_width"], 0.5, key=f"v3_{key}_cover_width")
         with p2:
-            cover_pad_y = st.slider("Cover vertical padding (%)", 0.0, 5.0, defaults["cover_pad_y"], 0.1, key=f"{key}_pady")
+            cover_height = st.slider("Placeholder cover height (%)", 1.0, 15.0, defaults["cover_height"], 0.25, key=f"v3_{key}_cover_height")
 
     return {
         "enabled": enabled,
@@ -207,8 +242,8 @@ def field_controls(label: str, key: str, defaults: Dict) -> Dict:
         "color": hex_to_rgb(color_hex),
         "cover": cover,
         "cover_color": hex_to_rgb(cover_color_hex),
-        "cover_pad_x": cover_pad_x,
-        "cover_pad_y": cover_pad_y,
+        "cover_width": cover_width,
+        "cover_height": cover_height,
     }
 
 
@@ -271,10 +306,10 @@ st.subheader("2. Position and format each field")
 st.caption("The supplied PNG has visible {{NAME}}, {{COURSE}}, and other placeholders. Keep 'Cover placeholder text' enabled to hide them before adding the real values.")
 
 defaults = {
-    "name": {"enabled": True, "x": 50.0, "y": 50.5, "font_size": 100, "max_width": 62.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_pad_x": 1.0, "cover_pad_y": 1.0},
-    "course": {"enabled": True, "x": 50.0, "y": 67.5, "font_size": 65, "max_width": 65.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_pad_x": 1.0, "cover_pad_y": 0.8},
-    "date": {"enabled": True, "x": 50.0, "y": 74.2, "font_size": 48, "max_width": 50.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_pad_x": 1.0, "cover_pad_y": 0.7},
-    "certificate_number": {"enabled": True, "x": 50.0, "y": 93.0, "font_size": 34, "max_width": 45.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_pad_x": 1.0, "cover_pad_y": 0.6},
+    "name": {"enabled": True, "x": 50.0, "y": 50.5, "font_size": 100, "max_width": 62.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 62.0, "cover_height": 8.0},
+    "course": {"enabled": True, "x": 50.0, "y": 67.5, "font_size": 65, "max_width": 65.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 65.0, "cover_height": 6.5},
+    "date": {"enabled": True, "x": 50.0, "y": 74.2, "font_size": 48, "max_width": 50.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_width": 55.0, "cover_height": 5.0},
+    "certificate_number": {"enabled": True, "x": 50.0, "y": 93.0, "font_size": 34, "max_width": 45.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_width": 50.0, "cover_height": 4.0},
 }
 
 settings = {
@@ -298,6 +333,7 @@ preview_index = preview_labels.index(preview_choice)
 preview_row = working_df.iloc[preview_index]
 preview_image = render_certificate(template, preview_row, mappings, settings)
 st.image(preview_image, use_container_width=True)
+st.caption(f"Preview font loaded at approximately {settings['name']['font_size']} px. If the old preview remains, refresh the page once.")
 
 st.caption(f"{len(working_df)} certificate(s) ready. Long text will automatically use a smaller font.")
 
