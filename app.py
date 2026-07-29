@@ -422,7 +422,7 @@ with st.sidebar:
 
     st.header("3. Output")
     output_format = st.radio("Certificate format", ["PDF", "PNG"], horizontal=True)
-    remove_duplicates = st.checkbox("Remove duplicate names", value=True)
+    remove_duplicates = st.checkbox("Remove duplicate names", value=False, help="Leave this off to generate one certificate for every valid row, including repeated names.")
     skip_blank_names = st.checkbox("Skip blank names", value=True)
     remove_question_marks = st.checkbox(
         "Remove question marks from names",
@@ -555,7 +555,7 @@ preview_image = render_certificate(
 st.image(preview_image, use_container_width=True)
 st.caption(f"Preview font loaded at approximately {settings['name']['font_size']} px. If the old preview remains, refresh the page once.")
 
-st.caption(f"{len(working_df)} certificate(s) ready. Long text will automatically use a smaller font.")
+st.caption(f"{len(working_df)} certificate(s) ready — one for every valid row shown in the participant list. Long text will automatically use a smaller font.")
 
 if st.button("Generate certificates", type="primary", use_container_width=True):
     progress = st.progress(0)
@@ -577,7 +577,19 @@ if st.button("Generate certificates", type="primary", use_container_width=True):
             remove_question_marks=remove_question_marks,
             extract_name_only=extract_name_only,
         )
-        filename = f"Certificate_{safe_filename(person_name)}"
+        # Prefix every file with its row number so duplicate names never overwrite
+        # one another inside the ZIP. Include the mapped certificate number when available.
+        cert_number_value = ""
+        if cert_column and cert_column != "Do not use":
+            raw_cert_number = row.get(cert_column, "")
+            if not pd.isna(raw_cert_number):
+                cert_number_value = safe_filename(str(raw_cert_number).strip())
+
+        unique_prefix = f"{index:04d}"
+        if cert_number_value:
+            filename = f"{unique_prefix}_Certificate_{safe_filename(person_name)}_{cert_number_value}"
+        else:
+            filename = f"{unique_prefix}_Certificate_{safe_filename(person_name)}"
         records.append((filename, cert))
         images.append(cert)
         progress.progress(index / len(working_df))
@@ -585,7 +597,7 @@ if st.button("Generate certificates", type="primary", use_container_width=True):
     zip_bytes = build_zip(records, output_format)
     combined_pdf = build_combined_pdf(images)
 
-    st.success(f"Generated {len(records)} certificate(s).")
+    st.success(f"Generated {len(records)} certificate(s) from {len(working_df)} valid participant row(s).")
     c1, c2 = st.columns(2)
     with c1:
         st.download_button("Download all as ZIP", zip_bytes, "generated_certificates.zip", "application/zip", use_container_width=True)

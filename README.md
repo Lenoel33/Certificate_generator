@@ -1,29 +1,18 @@
-# Bulk Certificate Generator v5
+# Bulk Certificate Generator v7
 
-A Streamlit website that generates certificates from participant files and image/PDF templates.
+This Streamlit app generates one certificate for every valid participant row.
 
-## Supported participant files
+## Key behaviour
 
-- Excel: `.xlsx`, `.xls`, `.xlsm`, `.ods`
-- Delimited text: `.csv`, `.tsv`, `.tab`, `.txt`
-- JSON: `.json`
-- Word tables: `.docx`
-- PDF tables: `.pdf`
+- Duplicate removal is OFF by default.
+- Repeated names still receive separate certificates.
+- Every generated filename begins with a unique row number, preventing files with the same name from overwriting one another.
+- Blank names can be skipped.
+- Phone numbers, locations after phone numbers, question marks, and unreadable replacement characters can be removed from names.
+- Supports individual PDF/PNG files in a ZIP and a combined PDF.
+- Supports Programme Coordinator and Organisation Representative signature uploads.
 
-## Supported certificate templates
-
-- Images: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff`
-- PDF: first page of a `.pdf`
-
-PowerPoint, Word certificate layouts, scanned participant lists, and arbitrary unstructured files cannot be interpreted reliably without conversion. Export those templates as PNG or PDF first.
-
-## New in v5
-
-- Removes `?` and `�` from participant names automatically.
-- Accepts a wider range of participant-list and template formats.
-- Retains independent Programme Coordinator and Organisation Representative signature uploads.
-
-## Run
+## Run locally
 
 ```bash
 python -m pip install -r requirements.txt
