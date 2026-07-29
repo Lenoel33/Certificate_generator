@@ -14,7 +14,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 st.set_page_config(page_title="Certificate Generator", page_icon="🎓", layout="wide")
-st.title("🎓 Bulk Certificate Generator")
+st.title("🎓 Bulk Certificate Generator v8")
 st.caption("Upload participant data and a certificate image, map each field, preview it, then generate all certificates.")
 
 
@@ -65,18 +65,36 @@ def load_table(uploaded_file) -> pd.DataFrame:
         return pd.DataFrame(rows[1:], columns=rows[0])
     if name.endswith(".pdf"):
         import pdfplumber
-        tables = []
+
+        frames = []
+        canonical_header = None
         with pdfplumber.open(buffer) as pdf:
-            for page in pdf.pages:
-                extracted = page.extract_tables()
-                if extracted:
-                    tables.extend(extracted)
-        if not tables:
-            raise ValueError("No readable table was found in the PDF participant file.")
-        rows = tables[0]
-        header = [str(value or "").strip() for value in rows[0]]
-        body = rows[1:]
-        return pd.DataFrame(body, columns=header)
+            for page_number, page in enumerate(pdf.pages, start=1):
+                for table in page.extract_tables() or []:
+                    if not table or len(table) < 2:
+                        continue
+                    rows = [[str(value or "").replace("\n", " ").strip() for value in row] for row in table]
+                    candidate_header = rows[0]
+
+                    # Repeated headers are common on multi-page participant lists.
+                    if canonical_header is None:
+                        canonical_header = candidate_header
+                    body = rows[1:] if candidate_header == canonical_header else rows
+
+                    width = len(canonical_header)
+                    normalised = []
+                    for row in body:
+                        row = (row + [""] * width)[:width]
+                        if any(cell.strip() for cell in row):
+                            normalised.append(row)
+                    if normalised:
+                        frames.append(pd.DataFrame(normalised, columns=canonical_header))
+
+        if not frames:
+            raise ValueError(
+                "No readable participant table was found in the PDF. Convert the list to Excel for the most reliable result."
+            )
+        return pd.concat(frames, ignore_index=True)
 
     raise ValueError(
         "Unsupported participant file. Use Excel, CSV, TSV, TXT, JSON, ODS, DOCX table, or PDF table."
@@ -93,7 +111,7 @@ def load_template(uploaded_file) -> Image.Image:
         if document.page_count == 0:
             raise ValueError("The PDF template has no pages.")
         page = document.load_page(0)
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), alpha=False)
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
         return Image.frombytes("RGB", [pixmap.width, pixmap.height], pixmap.samples)
     try:
         return Image.open(io.BytesIO(raw)).convert("RGB")
@@ -321,44 +339,21 @@ def image_to_png_bytes(image: Image.Image) -> bytes:
     return buffer.getvalue()
 
 
+def image_to_jpeg_buffer(image: Image.Image, quality: int = 88) -> io.BytesIO:
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, format="JPEG", quality=quality, optimize=True)
+    buffer.seek(0)
+    return buffer
+
+
 def image_to_pdf_bytes(image: Image.Image) -> bytes:
     buffer = io.BytesIO()
     width, height = image.size
-    pdf = canvas.Canvas(buffer, pagesize=(width, height))
-    img_buffer = io.BytesIO()
-    image.save(img_buffer, format="PNG")
-    img_buffer.seek(0)
-    pdf.drawImage(ImageReader(img_buffer), 0, 0, width=width, height=height)
+    pdf = canvas.Canvas(buffer, pagesize=(width, height), pageCompression=1)
+    jpeg_buffer = image_to_jpeg_buffer(image)
+    pdf.drawImage(ImageReader(jpeg_buffer), 0, 0, width=width, height=height)
     pdf.showPage()
     pdf.save()
-    return buffer.getvalue()
-
-
-def build_combined_pdf(images: List[Image.Image]) -> bytes:
-    buffer = io.BytesIO()
-    if not images:
-        return b""
-    pdf = canvas.Canvas(buffer, pagesize=images[0].size)
-    for image in images:
-        width, height = image.size
-        pdf.setPageSize((width, height))
-        img_buffer = io.BytesIO()
-        image.save(img_buffer, format="PNG")
-        img_buffer.seek(0)
-        pdf.drawImage(ImageReader(img_buffer), 0, 0, width=width, height=height)
-        pdf.showPage()
-    pdf.save()
-    return buffer.getvalue()
-
-
-def build_zip(records, output_format: str) -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for filename, image in records:
-            if output_format == "PNG":
-                archive.writestr(f"{filename}.png", image_to_png_bytes(image))
-            else:
-                archive.writestr(f"{filename}.pdf", image_to_pdf_bytes(image))
     return buffer.getvalue()
 
 
@@ -422,6 +417,11 @@ with st.sidebar:
 
     st.header("3. Output")
     output_format = st.radio("Certificate format", ["PDF", "PNG"], horizontal=True)
+    create_combined_pdf = st.checkbox(
+        "Also create one combined PDF",
+        value=False,
+        help="Turn this on only when needed. A combined PDF uses more memory for large batches.",
+    )
     remove_duplicates = st.checkbox("Remove duplicate names", value=False, help="Leave this off to generate one certificate for every valid row, including repeated names.")
     skip_blank_names = st.checkbox("Skip blank names", value=True)
     remove_question_marks = st.checkbox(
@@ -489,7 +489,7 @@ if working_df.empty:
     st.warning("No valid participant rows were found.")
     st.stop()
 
-st.dataframe(working_df.head(10), use_container_width=True, hide_index=True)
+st.dataframe(working_df.head(10), width="stretch", hide_index=True)
 
 cleaning_notes = []
 if remove_question_marks:
@@ -552,57 +552,108 @@ preview_image = render_certificate(
     representative_signature,
     signature_settings,
 )
-st.image(preview_image, use_container_width=True)
+st.image(preview_image, width="stretch")
 st.caption(f"Preview font loaded at approximately {settings['name']['font_size']} px. If the old preview remains, refresh the page once.")
 
 st.caption(f"{len(working_df)} certificate(s) ready — one for every valid row shown in the participant list. Long text will automatically use a smaller font.")
 
-if st.button("Generate certificates", type="primary", use_container_width=True):
+if st.button("Generate certificates", type="primary", width="stretch"):
     progress = st.progress(0)
-    records = []
-    images = []
+    status = st.empty()
+    zip_buffer = io.BytesIO()
+    combined_buffer = io.BytesIO() if create_combined_pdf else None
+    combined_canvas = None
 
-    for index, (_, row) in enumerate(working_df.iterrows(), start=1):
-        cert = render_certificate(
-            template,
-            row,
-            mappings,
-            settings,
-            coordinator_signature,
-            representative_signature,
-            signature_settings,
+    try:
+        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for index, (_, row) in enumerate(working_df.iterrows(), start=1):
+                person_name = clean_text_value(
+                    row[name_column],
+                    remove_question_marks=remove_question_marks,
+                    extract_name_only=extract_name_only,
+                )
+                status.text(f"Generating {index} of {len(working_df)}: {person_name}")
+
+                cert = render_certificate(
+                    template,
+                    row,
+                    mappings,
+                    settings,
+                    coordinator_signature,
+                    representative_signature,
+                    signature_settings,
+                )
+
+                cert_number_value = ""
+                if cert_column and cert_column != "Do not use":
+                    raw_cert_number = row.get(cert_column, "")
+                    if not pd.isna(raw_cert_number):
+                        cert_number_value = safe_filename(str(raw_cert_number).strip())
+
+                unique_prefix = f"{index:04d}"
+                if cert_number_value:
+                    filename = f"{unique_prefix}_Certificate_{safe_filename(person_name)}_{cert_number_value}"
+                else:
+                    filename = f"{unique_prefix}_Certificate_{safe_filename(person_name)}"
+
+                if output_format == "PNG":
+                    archive.writestr(f"{filename}.png", image_to_png_bytes(cert))
+                else:
+                    archive.writestr(f"{filename}.pdf", image_to_pdf_bytes(cert))
+
+                if create_combined_pdf:
+                    width, height = cert.size
+                    if combined_canvas is None:
+                        combined_canvas = canvas.Canvas(
+                            combined_buffer, pagesize=(width, height), pageCompression=1
+                        )
+                    combined_canvas.setPageSize((width, height))
+                    jpeg_buffer = image_to_jpeg_buffer(cert)
+                    combined_canvas.drawImage(
+                        ImageReader(jpeg_buffer), 0, 0, width=width, height=height
+                    )
+                    combined_canvas.showPage()
+
+                cert.close()
+                progress.progress(index / len(working_df))
+
+        if combined_canvas is not None:
+            combined_canvas.save()
+
+        st.session_state["generated_zip"] = zip_buffer.getvalue()
+        st.session_state["generated_combined_pdf"] = (
+            combined_buffer.getvalue() if combined_buffer is not None else None
         )
-        person_name = clean_text_value(
-            row[name_column],
-            remove_question_marks=remove_question_marks,
-            extract_name_only=extract_name_only,
-        )
-        # Prefix every file with its row number so duplicate names never overwrite
-        # one another inside the ZIP. Include the mapped certificate number when available.
-        cert_number_value = ""
-        if cert_column and cert_column != "Do not use":
-            raw_cert_number = row.get(cert_column, "")
-            if not pd.isna(raw_cert_number):
-                cert_number_value = safe_filename(str(raw_cert_number).strip())
+        st.session_state["generated_count"] = len(working_df)
+        status.empty()
+        st.success(f"Generated {len(working_df)} certificate(s).")
+    except Exception as exc:
+        status.empty()
+        st.exception(exc)
 
-        unique_prefix = f"{index:04d}"
-        if cert_number_value:
-            filename = f"{unique_prefix}_Certificate_{safe_filename(person_name)}_{cert_number_value}"
-        else:
-            filename = f"{unique_prefix}_Certificate_{safe_filename(person_name)}"
-        records.append((filename, cert))
-        images.append(cert)
-        progress.progress(index / len(working_df))
-
-    zip_bytes = build_zip(records, output_format)
-    combined_pdf = build_combined_pdf(images)
-
-    st.success(f"Generated {len(records)} certificate(s) from {len(working_df)} valid participant row(s).")
+if st.session_state.get("generated_zip"):
+    st.success(f"{st.session_state.get('generated_count', 0)} certificate(s) are ready to download.")
     c1, c2 = st.columns(2)
     with c1:
-        st.download_button("Download all as ZIP", zip_bytes, "generated_certificates.zip", "application/zip", use_container_width=True)
+        st.download_button(
+            "Download all certificates as ZIP",
+            st.session_state["generated_zip"],
+            "generated_certificates.zip",
+            "application/zip",
+            width="stretch",
+        )
     with c2:
-        st.download_button("Download combined PDF", combined_pdf, "all_certificates.pdf", "application/pdf", use_container_width=True)
+        combined_data = st.session_state.get("generated_combined_pdf")
+        if combined_data:
+            st.download_button(
+                "Download combined PDF",
+                combined_data,
+                "all_certificates.pdf",
+                "application/pdf",
+                width="stretch",
+            )
+        else:
+            st.caption("Combined PDF was not selected for this batch.")
 
 st.divider()
 st.caption("Privacy: files are processed only during the active session. No database is required.")
