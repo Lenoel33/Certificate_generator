@@ -1,22 +1,28 @@
-# Certificate Generator v10
+# Certificate Generator v11
 
-## How the mapping works
+A Streamlit app that generates one certificate per participant from one uploaded participant file and one certificate template.
 
-Upload **one participant Excel file** containing all names and a Remark column.
+## Automatic centre editing
 
-- If Remark contains `Nanyang` (case-insensitive), the participant receives the **Tzu Chi SEEN @ Nanyang** template.
-- Every other participant receives the **Bukit Batok** template.
+The app reads the selected Remark / centre column from the same participant file:
 
-There is no separate participant upload for each centre.
+- If the remark contains `Nanyang`, the certificate displays `Tzu Chi SEEN @ Nanyang`.
+- Otherwise, the certificate displays `Tzu Chi GLOW @ Bukit Batok`.
 
-## Template upload
+Only one certificate template is required. The app covers the existing centre text on the template and writes the correct centre for each participant.
 
-Upload both certificate templates together in the single **Upload both templates together** control. The app suggests their roles from their filenames and lets you correct the assignment before generation.
+## Main features
 
-Recommended filenames:
-
-- `Bukit_Batok_Template.png`
-- `Tzu_Chi_SEEN_Nanyang_Template.png`
+- One participant Excel/CSV/PDF/Word/JSON upload
+- One certificate template upload
+- One certificate for every valid participant row
+- Automatic centre text based on Remark
+- Adjustable centre-text position, size, colour, cover width and cover colour
+- Name, course, date and certificate-number mapping
+- Programme Coordinator and Organisation Representative signature uploads
+- PDF or PNG output
+- ZIP download
+- Question-mark removal and phone-number trimming
 
 ## Run locally
 
@@ -24,3 +30,7 @@ Recommended filenames:
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
+
+## Streamlit Cloud
+
+Upload `app.py`, `requirements.txt`, and `README.md` to the root of the GitHub repository and set `app.py` as the main file.

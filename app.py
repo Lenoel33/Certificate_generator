@@ -15,7 +15,7 @@ from reportlab.pdfgen import canvas
 st.set_page_config(page_title="Certificate Generator", page_icon="🎓", layout="wide")
 st.title("🎓 Bulk Certificate Generator")
 st.caption(
-    "Generate one certificate for every valid participant row and automatically use the Nanyang template when the Remark column contains 'Nanyang'."
+    "Generate one certificate for every valid participant row using one template. The app edits the centre name based on the Remark column."
 )
 
 
@@ -217,7 +217,7 @@ def add_signature(image: Image.Image, signature: Optional[Image.Image], settings
 
 def render_certificate(template, row, mappings, settings, coordinator_signature, representative_signature, signature_settings):
     result = template.copy().convert("RGB")
-    for key in ["name", "course", "date", "certificate_number"]:
+    for key in ["centre", "name", "course", "date", "certificate_number"]:
         column = mappings.get(key)
         if column and column != "Do not use":
             value = row.get(column, "")
@@ -302,16 +302,14 @@ with st.sidebar:
     st.header("1. Participant data")
     data_file = st.file_uploader("Participant list", type=["xlsx", "xls", "xlsm", "ods", "csv", "tsv", "tab", "txt", "json", "docx", "pdf"])
 
-    st.header("2. Certificate templates")
-    template_files = st.file_uploader(
-        "Upload both templates together",
+    st.header("2. Certificate template")
+    template_file = st.file_uploader(
+        "Upload one certificate template",
         type=["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
-        accept_multiple_files=True,
-        key="certificate_templates",
-        help="Upload the Bukit Batok and Tzu Chi SEEN @ Nanyang templates in this single uploader.",
+        key="certificate_template",
+        help="The app will edit the centre text on this single template for each participant.",
     )
-    st.caption("Use filenames containing 'Nanyang' for the Nanyang template and 'Bukit' or 'Batok' for the default template. You can correct the assignment below when needed.")
-    st.info("One participant file is used for everyone: Remark contains 'Nanyang' → Nanyang template; every other row → Bukit Batok template.")
+    st.info("Remark contains 'Nanyang' → centre text becomes 'Tzu Chi SEEN @ Nanyang'. Every other row → 'Tzu Chi GLOW @ Bukit Batok'.")
 
     st.header("3. Signatures")
     coordinator_file = st.file_uploader("Programme Coordinator signature", type=["png", "jpg", "jpeg"])
@@ -323,44 +321,13 @@ with st.sidebar:
     keep_before_phone = st.checkbox("Keep only name before phone number", value=True)
     skip_blank_names = st.checkbox("Skip blank names", value=True)
 
-if not data_file or not template_files:
-    st.info("Upload one participant file and both certificate templates to begin.")
+if not data_file or not template_file:
+    st.info("Upload one participant file and one certificate template to begin.")
     st.stop()
-
-if len(template_files) != 2:
-    st.error(f"Upload exactly two certificate templates in the single template uploader. Currently uploaded: {len(template_files)}.")
-    st.stop()
-
-# Automatically suggest template roles from filenames, while allowing correction.
-template_names = [f.name for f in template_files]
-def find_suggested_index(words, default):
-    for i, filename in enumerate(template_names):
-        lowered = filename.lower()
-        if any(word in lowered for word in words):
-            return i
-    return default
-
-nanyang_default = find_suggested_index(["nanyang", "seen"], 1)
-bukit_default = find_suggested_index(["bukit", "batok", "glow"], 0)
-if bukit_default == nanyang_default:
-    bukit_default = 1 - nanyang_default
-
-st.subheader("Template assignment")
-tc1, tc2 = st.columns(2)
-with tc1:
-    bukit_name = st.selectbox("Bukit Batok template", template_names, index=bukit_default)
-with tc2:
-    nanyang_choices = [name for name in template_names if name != bukit_name]
-    nanyang_name = st.selectbox("Tzu Chi SEEN @ Nanyang template", nanyang_choices, index=0)
-
-file_by_name = {f.name: f for f in template_files}
-bukit_template_file = file_by_name[bukit_name]
-nanyang_template_file = file_by_name[nanyang_name]
 
 try:
     df = load_table(data_file)
-    bukit_template = load_template(bukit_template_file)
-    nanyang_template = load_template(nanyang_template_file)
+    certificate_template = load_template(template_file)
     coordinator_signature = Image.open(coordinator_file).convert("RGBA") if coordinator_file else None
     representative_signature = Image.open(representative_file).convert("RGBA") if representative_file else None
 except Exception as exc:
@@ -413,16 +380,16 @@ working_df[name_column] = working_df[name_column].apply(
 if skip_blank_names:
     working_df = working_df[~working_df[name_column].astype(str).str.strip().isin(["", "nan", "None", "NaT"])]
 working_df = working_df.reset_index(drop=True)
-working_df["Template Used"] = working_df[remark_column].apply(
-    lambda value: "Tzu Chi SEEN @ Nanyang" if contains_nanyang(value) else "Bukit Batok"
+working_df["Centre Text"] = working_df[remark_column].apply(
+    lambda value: "Tzu Chi SEEN @ Nanyang" if contains_nanyang(value) else "Tzu Chi GLOW @ Bukit Batok"
 )
 
-nanyang_count = int((working_df["Template Used"] == "Tzu Chi SEEN @ Nanyang").sum())
+nanyang_count = int((working_df["Centre Text"] == "Tzu Chi SEEN @ Nanyang").sum())
 bukit_count = len(working_df) - nanyang_count
 m1, m2, m3 = st.columns(3)
 m1.metric("Total certificates", len(working_df))
-m2.metric("Nanyang template", nanyang_count)
-m3.metric("Bukit Batok template", bukit_count)
+m2.metric("Nanyang certificates", nanyang_count)
+m3.metric("Bukit Batok certificates", bukit_count)
 st.dataframe(working_df.head(20), width="stretch", hide_index=True)
 
 # ----------------------------
@@ -430,12 +397,14 @@ st.dataframe(working_df.head(20), width="stretch", hide_index=True)
 # ----------------------------
 st.subheader("2. Position certificate fields")
 defaults = {
+    "centre": {"enabled": True, "x": 50.0, "y": 12.0, "font_size": 58, "max_width": 70.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 72.0, "cover_height": 7.0},
     "name": {"enabled": True, "x": 50.0, "y": 50.5, "font_size": 100, "max_width": 62.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 62.0, "cover_height": 8.0},
     "course": {"enabled": True, "x": 50.0, "y": 67.5, "font_size": 65, "max_width": 65.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 65.0, "cover_height": 6.5},
     "date": {"enabled": True, "x": 50.0, "y": 74.2, "font_size": 48, "max_width": 50.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_width": 55.0, "cover_height": 5.0},
     "certificate_number": {"enabled": True, "x": 50.0, "y": 93.0, "font_size": 34, "max_width": 45.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_width": 50.0, "cover_height": 4.0},
 }
 settings = {
+    "centre": field_controls("Centre / organisation name", "centre", defaults["centre"]),
     "name": field_controls("Participant name", "name", defaults["name"]),
     "course": field_controls("Course", "course", defaults["course"]),
     "date": field_controls("Date", "date", defaults["date"]),
@@ -448,7 +417,10 @@ signature_settings = {
     "representative": signature_controls("Organisation Representative", "representative", {"x": 75.0, "y": 83.0, "width": 16.0}),
 }
 
+working_df["__Centre Display__"] = working_df["Centre Text"]
+
 mappings = {
+    "centre": "__Centre Display__",
     "name": name_column,
     "course": course_column,
     "date": date_column,
@@ -459,13 +431,12 @@ mappings = {
 # Preview
 # ----------------------------
 st.subheader("4. Preview")
-preview_options = [f"{i + 1}. {row[name_column]} — {row['Template Used']}" for i, row in working_df.iterrows()]
+preview_options = [f"{i + 1}. {row[name_column]} — {row['Centre Text']}" for i, row in working_df.iterrows()]
 preview_choice = st.selectbox("Preview participant", preview_options)
 preview_index = preview_options.index(preview_choice)
 preview_row = working_df.iloc[preview_index]
-selected_template = nanyang_template if contains_nanyang(preview_row[remark_column]) else bukit_template
 preview_image = render_certificate(
-    selected_template,
+    certificate_template,
     preview_row,
     mappings,
     settings,
@@ -474,7 +445,7 @@ preview_image = render_certificate(
     signature_settings,
 )
 st.image(preview_image, width="stretch")
-st.caption(f"Template selected automatically: {preview_row['Template Used']}")
+st.caption(f"Centre text inserted automatically: {preview_row['Centre Text']}")
 
 # ----------------------------
 # Generate
@@ -490,7 +461,7 @@ if st.button("Generate all certificates", type="primary", width="stretch"):
             for index, (_, row) in enumerate(working_df.iterrows(), start=1):
                 person_name = str(row[name_column]).strip()
                 is_nanyang = contains_nanyang(row[remark_column])
-                template = nanyang_template if is_nanyang else bukit_template
+                template = certificate_template
                 centre_tag = "Nanyang" if is_nanyang else "Bukit_Batok"
                 status.text(f"Generating {index} of {len(working_df)}: {person_name}")
 
