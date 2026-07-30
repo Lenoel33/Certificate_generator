@@ -217,7 +217,7 @@ def add_signature(image: Image.Image, signature: Optional[Image.Image], settings
 
 def render_certificate(template, row, mappings, settings, coordinator_signature, representative_signature, signature_settings):
     result = template.copy().convert("RGB")
-    for key in ["centre", "name", "course", "date", "certificate_number"]:
+    for key in ["centre", "organiser", "name", "course", "date", "certificate_number"]:
         column = mappings.get(key)
         if column and column != "Do not use":
             value = row.get(column, "")
@@ -309,7 +309,7 @@ with st.sidebar:
         key="certificate_template",
         help="The app will edit the centre text on this single template for each participant.",
     )
-    st.info("Remark contains 'Nanyang' → centre text becomes 'Tzu Chi SEEN @ Nanyang'. Every other row → 'Tzu Chi GLOW @ Bukit Batok'.")
+    st.info("Remark contains 'Nanyang' → both centre labels become 'Tzu Chi SEEN @ Nanyang'. Every other row → 'Tzu Chi SEEN @ Bukit Batok'.")
 
     st.header("3. Signatures")
     coordinator_file = st.file_uploader("Programme Coordinator signature", type=["png", "jpg", "jpeg"])
@@ -381,7 +381,10 @@ if skip_blank_names:
     working_df = working_df[~working_df[name_column].astype(str).str.strip().isin(["", "nan", "None", "NaT"])]
 working_df = working_df.reset_index(drop=True)
 working_df["Centre Text"] = working_df[remark_column].apply(
-    lambda value: "Tzu Chi SEEN @ Nanyang" if contains_nanyang(value) else "Tzu Chi GLOW @ Bukit Batok"
+    lambda value: "Tzu Chi SEEN @ Nanyang" if contains_nanyang(value) else "Tzu Chi SEEN @ Bukit Batok"
+)
+working_df["Organiser Text"] = working_df["Centre Text"].apply(
+    lambda value: f"organised by {value}"
 )
 
 nanyang_count = int((working_df["Centre Text"] == "Tzu Chi SEEN @ Nanyang").sum())
@@ -398,13 +401,15 @@ st.dataframe(working_df.head(20), width="stretch", hide_index=True)
 st.subheader("2. Position certificate fields")
 defaults = {
     "centre": {"enabled": True, "x": 50.0, "y": 12.0, "font_size": 58, "max_width": 70.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 72.0, "cover_height": 7.0},
+    "organiser": {"enabled": True, "x": 50.0, "y": 67.6, "font_size": 34, "max_width": 58.0, "bold": False, "color": "#222222", "cover": True, "cover_color": "#FFFFFF", "cover_width": 60.0, "cover_height": 4.0},
     "name": {"enabled": True, "x": 50.0, "y": 50.5, "font_size": 100, "max_width": 62.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 62.0, "cover_height": 8.0},
     "course": {"enabled": True, "x": 50.0, "y": 67.5, "font_size": 65, "max_width": 65.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 65.0, "cover_height": 6.5},
     "date": {"enabled": True, "x": 50.0, "y": 74.2, "font_size": 48, "max_width": 50.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_width": 55.0, "cover_height": 5.0},
     "certificate_number": {"enabled": True, "x": 50.0, "y": 93.0, "font_size": 34, "max_width": 45.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_width": 50.0, "cover_height": 4.0},
 }
 settings = {
-    "centre": field_controls("Centre / organisation name", "centre", defaults["centre"]),
+    "centre": field_controls("Top centre / organisation name", "centre", defaults["centre"]),
+    "organiser": field_controls("Organiser sentence inside certificate", "organiser", defaults["organiser"]),
     "name": field_controls("Participant name", "name", defaults["name"]),
     "course": field_controls("Course", "course", defaults["course"]),
     "date": field_controls("Date", "date", defaults["date"]),
@@ -418,9 +423,11 @@ signature_settings = {
 }
 
 working_df["__Centre Display__"] = working_df["Centre Text"]
+working_df["__Organiser Display__"] = working_df["Organiser Text"]
 
 mappings = {
     "centre": "__Centre Display__",
+    "organiser": "__Organiser Display__",
     "name": name_column,
     "course": course_column,
     "date": date_column,
