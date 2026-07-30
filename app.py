@@ -1,521 +1,542 @@
-import io
-import os
-import re
-import glob
-import json
-import zipfile
-from typing import Dict, Optional, Tuple
 
+from __future__ import annotations
+
+import io
+import re
+import zipfile
+from pathlib import Path
+
+import fitz  # PyMuPDF
 import pandas as pd
 import streamlit as st
-from PIL import Image, ImageDraw, ImageFont
-from reportlab.lib.utils import ImageReader
-from reportlab.pdfgen import canvas
 
-st.set_page_config(page_title="Certificate Generator", page_icon="🎓", layout="wide")
-st.title("🎓 Bulk Certificate Generator")
+
+st.set_page_config(
+    page_title="Certificate Generator",
+    page_icon="🏆",
+    layout="wide",
+)
+
+st.title("Bulk Certificate Generator")
 st.caption(
-    "Generate one certificate for every valid participant row using one template. The app edits the centre name based on the Remark column."
+    "Upload one participant file and one certificate PDF. "
+    "The app adds each name and changes only the organiser-line words "
+    "'Bukit Batok' to 'Nanyang' when the selected Remark column contains 'Nanyang'."
 )
 
 
-# ----------------------------
-# File reading and cleaning
-# ----------------------------
-def safe_filename(value: str) -> str:
-    text = re.sub(r'[\\/:*?"<>|]+', "_", str(value).strip())
-    text = re.sub(r"\s+", "_", text)
-    return text[:120] or "certificate"
-
-
-def load_table(uploaded_file) -> pd.DataFrame:
-    name = uploaded_file.name.lower()
+# -------------------------------------------------------------------
+# Data helpers
+# -------------------------------------------------------------------
+def read_participant_file(uploaded_file) -> pd.DataFrame:
+    """Read an Excel or delimited participant file."""
+    suffix = Path(uploaded_file.name).suffix.lower()
     raw = uploaded_file.getvalue()
-    buffer = io.BytesIO(raw)
 
-    if name.endswith(".csv"):
-        return pd.read_csv(buffer, sep=None, engine="python")
-    if name.endswith((".tsv", ".tab")):
-        return pd.read_csv(buffer, sep="\t")
-    if name.endswith(".txt"):
-        return pd.read_csv(buffer, sep=None, engine="python")
-    if name.endswith((".xlsx", ".xls", ".xlsm", ".ods")):
-        return pd.read_excel(buffer)
-    if name.endswith(".json"):
-        data = json.loads(raw.decode("utf-8-sig"))
-        if isinstance(data, dict):
-            for value in data.values():
-                if isinstance(value, list):
-                    data = value
-                    break
-        return pd.json_normalize(data)
-    if name.endswith(".docx"):
-        from docx import Document
+    if suffix in {".xlsx", ".xlsm"}:
+        return pd.read_excel(io.BytesIO(raw), engine="openpyxl")
+    if suffix == ".xls":
+        return pd.read_excel(io.BytesIO(raw), engine="xlrd")
+    if suffix == ".csv":
+        return pd.read_csv(io.BytesIO(raw))
+    if suffix in {".tsv", ".tab"}:
+        return pd.read_csv(io.BytesIO(raw), sep="\t")
 
-        document = Document(buffer)
-        if not document.tables:
-            raise ValueError("The Word file does not contain a table.")
-        rows = [[cell.text.strip() for cell in row.cells] for row in document.tables[0].rows]
-        if len(rows) < 2:
-            raise ValueError("The Word table does not contain participant rows.")
-        return pd.DataFrame(rows[1:], columns=rows[0])
-    if name.endswith(".pdf"):
-        import pdfplumber
-
-        frames = []
-        canonical_header = None
-        with pdfplumber.open(buffer) as pdf:
-            for page in pdf.pages:
-                for table in page.extract_tables() or []:
-                    if not table or len(table) < 2:
-                        continue
-                    rows = [[str(cell or "").replace("\n", " ").strip() for cell in row] for row in table]
-                    candidate_header = rows[0]
-                    if canonical_header is None:
-                        canonical_header = candidate_header
-                    body = rows[1:] if candidate_header == canonical_header else rows
-                    width = len(canonical_header)
-                    normalised = []
-                    for row in body:
-                        row = (row + [""] * width)[:width]
-                        if any(cell for cell in row):
-                            normalised.append(row)
-                    if normalised:
-                        frames.append(pd.DataFrame(normalised, columns=canonical_header))
-        if not frames:
-            raise ValueError("No readable table was found in the PDF. Convert it to Excel for best results.")
-        return pd.concat(frames, ignore_index=True)
-
-    raise ValueError("Unsupported participant file format.")
+    raise ValueError(
+        "Unsupported participant file. Please upload XLSX, XLS, CSV, TSV, or TAB."
+    )
 
 
-def load_template(uploaded_file) -> Image.Image:
-    name = uploaded_file.name.lower()
-    raw = uploaded_file.getvalue()
-    if name.endswith(".pdf"):
-        import fitz
-
-        document = fitz.open(stream=raw, filetype="pdf")
-        if document.page_count == 0:
-            raise ValueError("The PDF template has no pages.")
-        page = document.load_page(0)
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
-        return Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
-    try:
-        return Image.open(io.BytesIO(raw)).convert("RGB")
-    except Exception as exc:
-        raise ValueError("Use PNG, JPG, WEBP, BMP, TIFF, or a one-page PDF template.") from exc
-
-
-def clean_name(value, remove_question_marks=True, keep_before_phone=True) -> str:
-    if value is None or pd.isna(value):
+def clean_name(value: object) -> str:
+    """
+    Clean the name without modifying legitimate punctuation such as commas,
+    hyphens, apostrophes, or brackets.
+    """
+    if pd.isna(value):
         return ""
-    text = str(value).replace("\u00a0", " ").strip()
-    if remove_question_marks:
-        text = text.replace("?", "").replace("�", "")
-    if keep_before_phone:
-        phone_pattern = re.compile(
-            r"(?:\s|^)(?:(?:\+?65)[\s.-]*)?[689]\d{3}[\s.-]*\d{4}(?:\s|$)",
-            flags=re.IGNORECASE,
-        )
-        match = phone_pattern.search(text)
-        if match:
-            text = text[: match.start()].strip(" ,;|-/")
-    return re.sub(r"\s+", " ", text).strip()
+
+    text = str(value).strip()
+    text = text.replace("�", "").replace("?", "")
+    text = re.sub(r"\s+", " ", text).strip()
+
+    # If a full participant record was accidentally placed in the Name column,
+    # keep only the portion before a Singapore-style phone number.
+    phone_match = re.search(
+        r"(?:\+?65[\s-]*)?(?:[3689]\d{3}[\s-]?\d{4})",
+        text,
+    )
+    if phone_match:
+        text = text[: phone_match.start()].strip()
+
+    return text
 
 
-def contains_nanyang(value) -> bool:
-    if value is None or pd.isna(value):
-        return False
-    return "nanyang" in str(value).lower()
+def safe_filename(name: str, row_number: int) -> str:
+    safe = re.sub(r'[\\/:*?"<>|]+', "", name)
+    safe = re.sub(r"\s+", "_", safe).strip("._")
+    safe = safe or f"Participant_{row_number:04d}"
+    return f"{row_number:04d}_Certificate_{safe}.pdf"
 
 
-# ----------------------------
-# Image rendering
-# ----------------------------
-def get_font(font_size: int, font_choice: str, bold: bool = False):
-    if font_choice == "Times New Roman":
-        filenames = [
-            "DejaVuSerif-Bold.ttf" if bold else "DejaVuSerif.ttf",
-            "LiberationSerif-Bold.ttf" if bold else "LiberationSerif-Regular.ttf",
-        ]
+# -------------------------------------------------------------------
+# PDF helpers
+# -------------------------------------------------------------------
+def get_template_font(doc: fitz.Document, page: fitz.Page, wanted_name: str):
+    """
+    Extract the embedded certificate font when available.
+    Returns (font_bytes, original_font_name). Using the embedded font keeps
+    the replacement text visually consistent with the original certificate.
+    """
+    for font_info in page.get_fonts(full=True):
+        xref = font_info[0]
+        base_name = str(font_info[3])
+        if wanted_name.lower() in base_name.lower():
+            extracted = doc.extract_font(xref)
+            # extract_font returns: base_name, extension, type, font_bytes
+            return extracted[3], base_name
+    return None, wanted_name
+
+
+def find_organiser_bukit_batok(page: fitz.Page) -> fitz.Rect | None:
+    """
+    Locate only the 'Bukit Batok' occurrence in the organiser line.
+    The venue-line occurrence is deliberately ignored.
+    """
+    organiser_rects = page.search_for(
+        "organised by Tzu Chi SEEN @ Bukit Batok",
+        quads=False,
+    )
+    if not organiser_rects:
+        return None
+
+    organiser_line = organiser_rects[0]
+    matches = page.search_for("Bukit Batok", quads=False)
+
+    for rect in matches:
+        # Same line as organiser text, not the venue line beneath it.
+        if (
+            rect.y0 >= organiser_line.y0 - 1
+            and rect.y1 <= organiser_line.y1 + 1
+        ):
+            return rect
+
+    return None
+
+
+def fit_font_size(
+    text: str,
+    font: fitz.Font,
+    requested_size: float,
+    max_width: float,
+    minimum_size: float = 12,
+) -> float:
+    size = float(requested_size)
+    while size > minimum_size and font.text_length(text, fontsize=size) > max_width:
+        size -= 1
+    return size
+
+
+def generate_certificate_pdf(
+    template_bytes: bytes,
+    participant_name: str,
+    remark: str,
+    name_rect: fitz.Rect,
+    name_font_size: float,
+    name_colour: tuple[float, float, float],
+) -> bytes:
+    """
+    Generate one certificate.
+
+    For Nanyang rows:
+      - only the organiser-line suffix 'Bukit Batok' is redacted;
+      - 'Nanyang' is inserted in the same place and embedded font.
+
+    The venue line remains exactly unchanged.
+    """
+    doc = fitz.open(stream=template_bytes, filetype="pdf")
+    if doc.page_count < 1:
+        doc.close()
+        raise ValueError("The certificate template PDF has no pages.")
+
+    page = doc[0]
+
+    # Use the embedded Avant Garde font from the certificate where available.
+    font_bytes, _ = get_template_font(doc, page, "AvantGardeMdBT")
+    if font_bytes:
+        certificate_font = fitz.Font(fontbuffer=font_bytes)
+        page.insert_font(fontname="CertFont", fontbuffer=font_bytes)
+        name_fontname = "CertFont"
     else:
-        filenames = [
-            "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
-            "LiberationSans-Bold.ttf" if bold else "LiberationSans-Regular.ttf",
-        ]
+        certificate_font = fitz.Font("helv")
+        name_fontname = "helv"
 
-    for filename in filenames:
-        try:
-            return ImageFont.truetype(filename, font_size)
-        except OSError:
-            pass
+    # Add the participant name to the blank name line.
+    max_name_width = max(20, name_rect.width - 8)
+    fitted_size = fit_font_size(
+        participant_name,
+        certificate_font,
+        name_font_size,
+        max_name_width,
+    )
+    page.insert_textbox(
+        name_rect,
+        participant_name,
+        fontname=name_fontname,
+        fontsize=fitted_size,
+        color=name_colour,
+        align=fitz.TEXT_ALIGN_CENTER,
+        overlay=True,
+    )
 
-    for root in ["/usr/share/fonts", "/usr/local/share/fonts", "C:/Windows/Fonts"]:
-        for filename in filenames:
-            matches = glob.glob(os.path.join(root, "**", filename), recursive=True)
-            if matches:
-                return ImageFont.truetype(matches[0], font_size)
+    is_nanyang = "nanyang" in str(remark).lower()
 
-    import reportlab
+    if is_nanyang:
+        target = find_organiser_bukit_batok(page)
+        if target is None:
+            doc.close()
+            raise ValueError(
+                "Could not find the organiser-line text "
+                "'organised by Tzu Chi SEEN @ Bukit Batok' in the template. "
+                "The venue line was intentionally not changed."
+            )
 
-    fallback = "VeraBd.ttf" if bold else "Vera.ttf"
-    return ImageFont.truetype(os.path.join(os.path.dirname(reportlab.__file__), "fonts", fallback), font_size)
+        # Read the original organiser-line styling.
+        organiser_size = 13.0
+        organiser_colour_int = 0x232120
+        organiser_font_name = "AvantGardeMdBT"
 
+        text_dict = page.get_text("dict")
+        for block in text_dict.get("blocks", []):
+            for line in block.get("lines", []):
+                line_text = "".join(span.get("text", "") for span in line.get("spans", []))
+                if "organised by Tzu Chi SEEN @ Bukit Batok" in line_text:
+                    if line.get("spans"):
+                        span = line["spans"][0]
+                        organiser_size = float(span.get("size", 13.0))
+                        organiser_colour_int = int(span.get("color", organiser_colour_int))
+                        organiser_font_name = str(span.get("font", organiser_font_name))
+                    break
 
-def fit_font(draw, text, preferred_size, max_width, font_choice, bold=False, min_size=16):
-    size = int(preferred_size)
-    while size >= min_size:
-        font = get_font(size, font_choice, bold)
-        box = draw.textbbox((0, 0), text, font=font)
-        if box[2] - box[0] <= max_width:
-            return font
-        size -= 2
-    return get_font(min_size, font_choice, bold)
-
-
-def hex_to_rgb(value: str) -> Tuple[int, int, int]:
-    value = value.lstrip("#")
-    return tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
-
-
-def draw_field(image: Image.Image, text: str, settings: Dict) -> Image.Image:
-    if not settings["enabled"] or not text:
-        return image
-    output = image.copy().convert("RGB")
-    draw = ImageDraw.Draw(output)
-    x = int(output.width * settings["x"] / 100)
-    y = int(output.height * settings["y"] / 100)
-    max_width = int(output.width * settings["max_width"] / 100)
-
-    if settings["cover"]:
-        cover_width = int(output.width * settings["cover_width"] / 100)
-        cover_height = int(output.height * settings["cover_height"] / 100)
-        draw.rectangle(
-            (x - cover_width // 2, y - cover_height // 2, x + cover_width // 2, y + cover_height // 2),
-            fill=settings["cover_color"],
+        # Convert PDF integer colour to PyMuPDF RGB floats.
+        organiser_colour = (
+            ((organiser_colour_int >> 16) & 255) / 255,
+            ((organiser_colour_int >> 8) & 255) / 255,
+            (organiser_colour_int & 255) / 255,
         )
 
-    font = fit_font(draw, text, settings["font_size"], max_width, settings["font"], settings["bold"])
-    draw.text((x, y), text, font=font, fill=settings["color"], anchor="mm")
+        replacement_font_bytes, _ = get_template_font(
+            doc,
+            page,
+            organiser_font_name,
+        )
+        if replacement_font_bytes:
+            replacement_font = fitz.Font(fontbuffer=replacement_font_bytes)
+            page.insert_font(
+                fontname="OrganiserFont",
+                fontbuffer=replacement_font_bytes,
+            )
+            replacement_fontname = "OrganiserFont"
+        else:
+            replacement_font = fitz.Font("helv")
+            replacement_fontname = "helv"
+
+        # Redact only the exact two-word suffix, with tiny horizontal padding.
+        redact_rect = fitz.Rect(
+            target.x0 - 0.6,
+            target.y0 - 0.2,
+            target.x1 + 0.6,
+            target.y1 + 0.2,
+        )
+        page.add_redact_annot(redact_rect, fill=(1, 1, 1))
+        page.apply_redactions()
+
+        # Insert only "Nanyang", centred in the original suffix area.
+        # It is shorter than "Bukit Batok", so centring preserves the line balance.
+        replacement_text = "Nanyang"
+        replacement_width = replacement_font.text_length(
+            replacement_text,
+            fontsize=organiser_size,
+        )
+        x = target.x0 + (target.width - replacement_width) / 2
+        baseline_y = target.y1 - 3.05
+
+        page.insert_text(
+            (x, baseline_y),
+            replacement_text,
+            fontname=replacement_fontname,
+            fontsize=organiser_size,
+            color=organiser_colour,
+            overlay=True,
+        )
+
+    output = doc.tobytes(
+        garbage=4,
+        deflate=True,
+        clean=True,
+    )
+    doc.close()
     return output
 
 
-def add_signature(image: Image.Image, signature: Optional[Image.Image], settings: Dict) -> Image.Image:
-    if signature is None or not settings.get("enabled", True):
-        return image
-    output = image.copy().convert("RGBA")
-    sig = signature.copy().convert("RGBA")
-    target_width = max(20, int(output.width * settings["width"] / 100))
-    target_height = max(10, int(sig.height * target_width / sig.width))
-    sig = sig.resize((target_width, target_height), Image.Resampling.LANCZOS)
-    center_x = int(output.width * settings["x"] / 100)
-    center_y = int(output.height * settings["y"] / 100)
-    output.alpha_composite(sig, (center_x - target_width // 2, center_y - target_height // 2))
-    return output.convert("RGB")
+def render_preview(pdf_bytes: bytes, zoom: float = 1.35) -> bytes:
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    page = doc[0]
+    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+    png = pix.tobytes("png")
+    doc.close()
+    return png
 
 
-def render_certificate(template, row, mappings, settings, coordinator_signature, representative_signature, signature_settings):
-    result = template.copy().convert("RGB")
-    for key in ["centre", "organiser", "name", "course", "date", "certificate_number"]:
-        column = mappings.get(key)
-        if column and column != "Do not use":
-            value = row.get(column, "")
-            value = "" if pd.isna(value) else str(value).strip()
-            result = draw_field(result, value, settings[key])
-    result = add_signature(result, coordinator_signature, signature_settings["coordinator"])
-    result = add_signature(result, representative_signature, signature_settings["representative"])
-    return result
-
-
-def image_to_pdf_bytes(image: Image.Image) -> bytes:
-    buffer = io.BytesIO()
-    width, height = image.size
-    pdf = canvas.Canvas(buffer, pagesize=(width, height), pageCompression=1)
-    jpeg = io.BytesIO()
-    image.convert("RGB").save(jpeg, "JPEG", quality=88, optimize=True)
-    jpeg.seek(0)
-    pdf.drawImage(ImageReader(jpeg), 0, 0, width=width, height=height)
-    pdf.showPage()
-    pdf.save()
-    return buffer.getvalue()
-
-
-def image_to_png_bytes(image: Image.Image) -> bytes:
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return buffer.getvalue()
-
-
-def field_controls(label, key, defaults):
-    with st.expander(label, expanded=(key == "name")):
-        enabled = st.checkbox("Show this field", defaults["enabled"], key=f"{key}_enabled")
-        c1, c2 = st.columns(2)
-        with c1:
-            x = st.slider("Horizontal position (%)", 0.0, 100.0, defaults["x"], 0.5, key=f"{key}_x")
-            size = st.slider("Font size", 16, 180, defaults["font_size"], key=f"{key}_size")
-            font = st.selectbox("Font", ["Times New Roman", "Arial"], key=f"{key}_font")
-        with c2:
-            y = st.slider("Vertical position (%)", 0.0, 100.0, defaults["y"], 0.5, key=f"{key}_y")
-            max_width = st.slider("Maximum width (%)", 10.0, 95.0, defaults["max_width"], 1.0, key=f"{key}_width")
-            bold = st.checkbox("Bold", defaults["bold"], key=f"{key}_bold")
-        color = st.color_picker("Text colour", defaults["color"], key=f"{key}_colour")
-        cover = st.checkbox("Cover placeholder text", defaults["cover"], key=f"{key}_cover")
-        cover_color = st.color_picker("Placeholder cover colour", defaults["cover_color"], key=f"{key}_cover_colour")
-        c3, c4 = st.columns(2)
-        with c3:
-            cover_width = st.slider("Cover width (%)", 5.0, 95.0, defaults["cover_width"], 0.5, key=f"{key}_cover_width")
-        with c4:
-            cover_height = st.slider("Cover height (%)", 1.0, 15.0, defaults["cover_height"], 0.25, key=f"{key}_cover_height")
-    return {
-        "enabled": enabled,
-        "x": x,
-        "y": y,
-        "font_size": size,
-        "max_width": max_width,
-        "font": font,
-        "bold": bold,
-        "color": hex_to_rgb(color),
-        "cover": cover,
-        "cover_color": hex_to_rgb(cover_color),
-        "cover_width": cover_width,
-        "cover_height": cover_height,
-    }
-
-
-def signature_controls(label, key, defaults):
-    with st.expander(label):
-        enabled = st.checkbox("Show signature", True, key=f"{key}_sig_enabled")
-        c1, c2 = st.columns(2)
-        with c1:
-            x = st.slider("Horizontal position (%)", 0.0, 100.0, defaults["x"], 0.5, key=f"{key}_sig_x")
-            width = st.slider("Signature width (%)", 3.0, 40.0, defaults["width"], 0.5, key=f"{key}_sig_width")
-        with c2:
-            y = st.slider("Vertical position (%)", 0.0, 100.0, defaults["y"], 0.5, key=f"{key}_sig_y")
-    return {"enabled": enabled, "x": x, "y": y, "width": width}
-
-
-# ----------------------------
-# Sidebar uploads
-# ----------------------------
+# -------------------------------------------------------------------
+# Interface
+# -------------------------------------------------------------------
 with st.sidebar:
-    st.header("1. Participant data")
-    data_file = st.file_uploader("Participant list", type=["xlsx", "xls", "xlsm", "ods", "csv", "tsv", "tab", "txt", "json", "docx", "pdf"])
+    st.header("1. Upload files")
 
-    st.header("2. Certificate template")
-    template_file = st.file_uploader(
-        "Upload one certificate template",
-        type=["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
-        key="certificate_template",
-        help="The app will edit the centre text on this single template for each participant.",
+    participant_file = st.file_uploader(
+        "Participant list",
+        type=["xlsx", "xls", "xlsm", "csv", "tsv", "tab"],
+        help="One file containing both the participant name and Remark columns.",
     )
-    st.info("Remark contains 'Nanyang' → both centre labels become 'Tzu Chi SEEN @ Nanyang'. Every other row → 'Tzu Chi SEEN @ Bukit Batok'.")
 
-    st.header("3. Signatures")
-    coordinator_file = st.file_uploader("Programme Coordinator signature", type=["png", "jpg", "jpeg"])
-    representative_file = st.file_uploader("Organisation Representative signature", type=["png", "jpg", "jpeg"])
+    template_file = st.file_uploader(
+        "Certificate template",
+        type=["pdf"],
+        help=(
+            "Upload the original certificate PDF. "
+            "The app will not redesign the template."
+        ),
+    )
 
-    st.header("4. Output")
-    output_format = st.radio("Certificate format", ["PDF", "PNG"], horizontal=True)
-    remove_question_marks = st.checkbox("Remove question marks from names", value=True)
-    keep_before_phone = st.checkbox("Keep only name before phone number", value=True)
-    skip_blank_names = st.checkbox("Skip blank names", value=True)
+    st.header("2. Name placement")
+    st.caption(
+        "Defaults are set for the supplied Singapore Book of Records template."
+    )
 
-if not data_file or not template_file:
-    st.info("Upload one participant file and one certificate template to begin.")
+    name_x0 = st.number_input("Name area left (PDF points)", value=205.0, step=1.0)
+    name_y0 = st.number_input("Name area top (PDF points)", value=493.0, step=1.0)
+    name_x1 = st.number_input("Name area right (PDF points)", value=515.0, step=1.0)
+    name_y1 = st.number_input("Name area bottom (PDF points)", value=548.0, step=1.0)
+    name_font_size = st.slider("Name font size", 18, 44, 27)
+    name_colour_hex = st.color_picker("Name colour", "#232120")
+
+    st.divider()
+    st.caption(
+        "Privacy: uploaded files are processed in the active Streamlit session. "
+        "No participant database is used."
+    )
+
+
+if participant_file is None or template_file is None:
+    st.info("Upload one participant file and the original certificate PDF to begin.")
     st.stop()
+
 
 try:
-    df = load_table(data_file)
-    certificate_template = load_template(template_file)
-    coordinator_signature = Image.open(coordinator_file).convert("RGBA") if coordinator_file else None
-    representative_signature = Image.open(representative_file).convert("RGBA") if representative_file else None
+    data = read_participant_file(participant_file)
 except Exception as exc:
-    st.error(f"Could not read the uploaded files: {exc}")
-    st.exception(exc)
+    st.error(f"Unable to read the participant file: {exc}")
     st.stop()
 
-if df.empty:
-    st.error("The participant file is empty.")
+if data.empty:
+    st.error("The participant file contains no rows.")
     st.stop()
 
-# ----------------------------
-# Column mapping
-# ----------------------------
-st.subheader("1. Map columns")
-columns = ["Do not use"] + [str(column) for column in df.columns]
+columns = [str(column) for column in data.columns]
+data.columns = columns
 
-def default_index(candidate_names, fallback=0):
-    lowered = {str(c).strip().lower(): i for i, c in enumerate(columns)}
-    for candidate in candidate_names:
-        if candidate.lower() in lowered:
-            return lowered[candidate.lower()]
-    return fallback
+left, right = st.columns(2)
 
-c1, c2, c3 = st.columns(3)
-with c1:
-    name_column = st.selectbox("Name column", columns, index=default_index(["Name", "Participant Name"], 1))
-with c2:
-    remark_column = st.selectbox("Remark / centre column", columns, index=default_index(["Remark", "Centre", "Center", "Location"], 0))
-with c3:
-    course_column = st.selectbox("Course column", columns, index=default_index(["Course", "Programme", "Program"], 0))
+with left:
+    name_default = next(
+        (column for column in columns if column.strip().lower() == "name"),
+        columns[0],
+    )
+    name_column = st.selectbox(
+        "Name column",
+        columns,
+        index=columns.index(name_default),
+    )
 
-c4, c5 = st.columns(2)
-with c4:
-    date_column = st.selectbox("Date column", columns, index=default_index(["Date"], 0))
-with c5:
-    cert_column = st.selectbox("Certificate number column", columns, index=default_index(["Certificate Number", "Certificate No", "Cert No"], 0))
+with right:
+    remark_default = next(
+        (
+            column
+            for column in columns
+            if column.strip().lower() in {"remark", "remarks"}
+        ),
+        columns[0],
+    )
+    remark_column = st.selectbox(
+        "Remark column",
+        columns,
+        index=columns.index(remark_default),
+    )
 
-if name_column == "Do not use":
-    st.error("Select the name column.")
+
+working = data.copy()
+working["_Certificate Name"] = working[name_column].map(clean_name)
+working["_Remark Value"] = working[remark_column].fillna("").astype(str)
+working = working[working["_Certificate Name"].str.len() > 0].reset_index(drop=True)
+
+if working.empty:
+    st.error("No valid participant names were found in the selected Name column.")
     st.stop()
-if remark_column == "Do not use":
-    st.error("Select the Remark column so the app can choose the correct template.")
+
+working["_Centre Rule"] = working["_Remark Value"].map(
+    lambda value: "Nanyang" if "nanyang" in value.lower() else "Bukit Batok"
+)
+
+nanyang_count = int((working["_Centre Rule"] == "Nanyang").sum())
+bukit_batok_count = int((working["_Centre Rule"] == "Bukit Batok").sum())
+
+metric1, metric2, metric3 = st.columns(3)
+metric1.metric("Certificates", len(working))
+metric2.metric("Nanyang", nanyang_count)
+metric3.metric("Bukit Batok", bukit_batok_count)
+
+st.subheader("Participant preview")
+st.dataframe(
+    working[["_Certificate Name", remark_column, "_Centre Rule"]].rename(
+        columns={
+            "_Certificate Name": "Certificate Name",
+            "_Centre Rule": "Template Result",
+        }
+    ),
+    width="stretch",
+    hide_index=True,
+    height=280,
+)
+
+preview_index = st.selectbox(
+    "Preview participant",
+    range(len(working)),
+    format_func=lambda index: (
+        f"{index + 1}. {working.iloc[index]['_Certificate Name']} "
+        f"— {working.iloc[index]['_Centre Rule']}"
+    ),
+)
+
+hex_colour = name_colour_hex.lstrip("#")
+name_colour = tuple(
+    int(hex_colour[index : index + 2], 16) / 255
+    for index in (0, 2, 4)
+)
+
+name_rect = fitz.Rect(name_x0, name_y0, name_x1, name_y1)
+if name_rect.is_empty or name_rect.width <= 0 or name_rect.height <= 0:
+    st.error("The name placement rectangle is invalid.")
     st.stop()
 
-working_df = df.copy()
-working_df[name_column] = working_df[name_column].apply(
-    lambda value: clean_name(value, remove_question_marks, keep_before_phone)
+template_bytes = template_file.getvalue()
+preview_row = working.iloc[int(preview_index)]
+
+try:
+    preview_pdf = generate_certificate_pdf(
+        template_bytes=template_bytes,
+        participant_name=preview_row["_Certificate Name"],
+        remark=preview_row["_Remark Value"],
+        name_rect=name_rect,
+        name_font_size=name_font_size,
+        name_colour=name_colour,
+    )
+    st.image(
+        render_preview(preview_pdf),
+        caption=(
+            f"Preview: {preview_row['_Certificate Name']} — "
+            f"{preview_row['_Centre Rule']}"
+        ),
+        width="stretch",
+    )
+except Exception as exc:
+    st.error(f"Unable to create the preview: {exc}")
+    st.stop()
+
+
+st.caption(
+    "For Nanyang participants, only the organiser-line words 'Bukit Batok' "
+    "are replaced. The venue line 'Bukit Batok St 21 Basketball Court' remains unchanged."
 )
-if skip_blank_names:
-    working_df = working_df[~working_df[name_column].astype(str).str.strip().isin(["", "nan", "None", "NaT"])]
-working_df = working_df.reset_index(drop=True)
-working_df["Centre Text"] = working_df[remark_column].apply(
-    lambda value: "Tzu Chi SEEN @ Nanyang" if contains_nanyang(value) else "Tzu Chi SEEN @ Bukit Batok"
-)
-working_df["Organiser Text"] = working_df["Centre Text"].apply(
-    lambda value: f"organised by {value}"
-)
 
-nanyang_count = int((working_df["Centre Text"] == "Tzu Chi SEEN @ Nanyang").sum())
-bukit_count = len(working_df) - nanyang_count
-m1, m2, m3 = st.columns(3)
-m1.metric("Total certificates", len(working_df))
-m2.metric("Nanyang certificates", nanyang_count)
-m3.metric("Bukit Batok certificates", bukit_count)
-st.dataframe(working_df.head(20), width="stretch", hide_index=True)
-
-# ----------------------------
-# Layout controls
-# ----------------------------
-st.subheader("2. Position certificate fields")
-defaults = {
-    "centre": {"enabled": True, "x": 50.0, "y": 12.0, "font_size": 58, "max_width": 70.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 72.0, "cover_height": 7.0},
-    "organiser": {"enabled": True, "x": 50.0, "y": 67.6, "font_size": 34, "max_width": 58.0, "bold": False, "color": "#222222", "cover": True, "cover_color": "#FFFFFF", "cover_width": 60.0, "cover_height": 4.0},
-    "name": {"enabled": True, "x": 50.0, "y": 50.5, "font_size": 100, "max_width": 62.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 62.0, "cover_height": 8.0},
-    "course": {"enabled": True, "x": 50.0, "y": 67.5, "font_size": 65, "max_width": 65.0, "bold": True, "color": "#173B57", "cover": True, "cover_color": "#F8F2E7", "cover_width": 65.0, "cover_height": 6.5},
-    "date": {"enabled": True, "x": 50.0, "y": 74.2, "font_size": 48, "max_width": 50.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_width": 55.0, "cover_height": 5.0},
-    "certificate_number": {"enabled": True, "x": 50.0, "y": 93.0, "font_size": 34, "max_width": 45.0, "bold": False, "color": "#5F6470", "cover": True, "cover_color": "#F8F2E7", "cover_width": 50.0, "cover_height": 4.0},
-}
-settings = {
-    "centre": field_controls("Top centre / organisation name", "centre", defaults["centre"]),
-    "organiser": field_controls("Organiser sentence inside certificate", "organiser", defaults["organiser"]),
-    "name": field_controls("Participant name", "name", defaults["name"]),
-    "course": field_controls("Course", "course", defaults["course"]),
-    "date": field_controls("Date", "date", defaults["date"]),
-    "certificate_number": field_controls("Certificate number", "certificate_number", defaults["certificate_number"]),
-}
-
-st.subheader("3. Position signatures")
-signature_settings = {
-    "coordinator": signature_controls("Programme Coordinator", "coordinator", {"x": 25.0, "y": 83.0, "width": 16.0}),
-    "representative": signature_controls("Organisation Representative", "representative", {"x": 75.0, "y": 83.0, "width": 16.0}),
-}
-
-working_df["__Centre Display__"] = working_df["Centre Text"]
-working_df["__Organiser Display__"] = working_df["Organiser Text"]
-
-mappings = {
-    "centre": "__Centre Display__",
-    "organiser": "__Organiser Display__",
-    "name": name_column,
-    "course": course_column,
-    "date": date_column,
-    "certificate_number": cert_column,
-}
-
-# ----------------------------
-# Preview
-# ----------------------------
-st.subheader("4. Preview")
-preview_options = [f"{i + 1}. {row[name_column]} — {row['Centre Text']}" for i, row in working_df.iterrows()]
-preview_choice = st.selectbox("Preview participant", preview_options)
-preview_index = preview_options.index(preview_choice)
-preview_row = working_df.iloc[preview_index]
-preview_image = render_certificate(
-    certificate_template,
-    preview_row,
-    mappings,
-    settings,
-    coordinator_signature,
-    representative_signature,
-    signature_settings,
-)
-st.image(preview_image, width="stretch")
-st.caption(f"Centre text inserted automatically: {preview_row['Centre Text']}")
-
-# ----------------------------
-# Generate
-# ----------------------------
-if st.button("Generate all certificates", type="primary", width="stretch"):
+if st.button(
+    f"Generate {len(working)} certificates",
+    type="primary",
+    width="stretch",
+):
     progress = st.progress(0)
     status = st.empty()
-    zip_buffer = io.BytesIO()
-    failures = []
+    output_buffer = io.BytesIO()
+    failures: list[str] = []
 
-    try:
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            for index, (_, row) in enumerate(working_df.iterrows(), start=1):
-                person_name = str(row[name_column]).strip()
-                is_nanyang = contains_nanyang(row[remark_column])
-                template = certificate_template
-                centre_tag = "Nanyang" if is_nanyang else "Bukit_Batok"
-                status.text(f"Generating {index} of {len(working_df)}: {person_name}")
+    with zipfile.ZipFile(
+        output_buffer,
+        mode="w",
+        compression=zipfile.ZIP_DEFLATED,
+        compresslevel=6,
+    ) as archive:
+        total = len(working)
 
-                try:
-                    certificate = render_certificate(
-                        template,
-                        row,
-                        mappings,
-                        settings,
-                        coordinator_signature,
-                        representative_signature,
-                        signature_settings,
-                    )
-                    cert_number = ""
-                    if cert_column != "Do not use":
-                        value = row.get(cert_column, "")
-                        if not pd.isna(value):
-                            cert_number = safe_filename(value)
-                    filename = f"{index:04d}_Certificate_{safe_filename(person_name)}_{centre_tag}"
-                    if cert_number:
-                        filename += f"_{cert_number}"
-                    if output_format == "PDF":
-                        archive.writestr(filename + ".pdf", image_to_pdf_bytes(certificate))
-                    else:
-                        archive.writestr(filename + ".png", image_to_png_bytes(certificate))
-                    certificate.close()
-                except Exception as row_exc:
-                    failures.append(f"Row {index}: {person_name} — {row_exc}")
+        for index, row in working.iterrows():
+            row_number = index + 1
+            participant_name = row["_Certificate Name"]
+            centre_result = row["_Centre Rule"]
 
-                progress.progress(index / len(working_df))
+            status.write(
+                f"Generating {row_number} of {total}: "
+                f"{participant_name} ({centre_result})"
+            )
 
-        st.session_state["generated_zip"] = zip_buffer.getvalue()
-        st.session_state["generation_failures"] = failures
-        status.success(f"Completed: {len(working_df) - len(failures)} certificate(s) generated.")
-    except Exception as exc:
-        st.error(f"Generation failed: {exc}")
-        st.exception(exc)
+            try:
+                certificate_pdf = generate_certificate_pdf(
+                    template_bytes=template_bytes,
+                    participant_name=participant_name,
+                    remark=row["_Remark Value"],
+                    name_rect=name_rect,
+                    name_font_size=name_font_size,
+                    name_colour=name_colour,
+                )
 
-if st.session_state.get("generated_zip"):
+                archive.writestr(
+                    safe_filename(participant_name, row_number),
+                    certificate_pdf,
+                )
+            except Exception as exc:
+                failures.append(
+                    f"Row {row_number}: {participant_name} — {exc}"
+                )
+
+            progress.progress(row_number / total)
+
+        if failures:
+            archive.writestr(
+                "generation_errors.txt",
+                "\n".join(failures),
+            )
+
+    st.session_state["certificate_zip"] = output_buffer.getvalue()
+    st.session_state["certificate_count"] = len(working) - len(failures)
+    st.session_state["certificate_failures"] = failures
+    status.empty()
+    progress.empty()
+
+
+if "certificate_zip" in st.session_state:
+    generated_count = st.session_state.get("certificate_count", 0)
+    failures = st.session_state.get("certificate_failures", [])
+
+    if failures:
+        st.warning(
+            f"{generated_count} certificates were generated. "
+            f"{len(failures)} row(s) could not be generated. "
+            "See generation_errors.txt inside the ZIP."
+        )
+    else:
+        st.success(f"All {generated_count} certificates were generated successfully.")
+
     st.download_button(
-        "Download all certificates as ZIP",
-        data=st.session_state["generated_zip"],
+        "Download generated certificates ZIP",
+        data=st.session_state["certificate_zip"],
         file_name="generated_certificates.zip",
         mime="application/zip",
         width="stretch",
     )
-    failures = st.session_state.get("generation_failures", [])
-    if failures:
-        st.warning(f"{len(failures)} row(s) could not be generated.")
-        st.code("\n".join(failures))

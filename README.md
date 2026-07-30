@@ -1,19 +1,45 @@
-# Certificate Generator v12
+# Precise Certificate Generator
 
-This version uses one participant file and one certificate template.
+This Streamlit app uses:
 
-## Automatic centre rule
-- Remark contains `Nanyang`: `Tzu Chi SEEN @ Nanyang`
-- Otherwise: `Tzu Chi SEEN @ Bukit Batok`
+- one participant Excel/CSV file;
+- one original certificate PDF template;
+- one certificate for every valid participant row.
 
-The app replaces the centre in two places:
-1. The large heading near the top.
-2. The sentence inside the certificate: `organised by ...`
+## Exact Nanyang rule
 
-Both replacement areas have independent position, font, cover size, and cover colour controls.
+The app reads the selected `Remark` column.
 
-Run with:
+- If the Remark contains `Nanyang`, only the organiser-line words `Bukit Batok`
+  are replaced with `Nanyang`.
+- Otherwise, the certificate remains `Bukit Batok`.
+- The venue line `Bukit Batok St 21 Basketball Court` is never changed.
+- The certificate is not redesigned and no extra heading is added.
+
+The participant name is inserted into the blank name area.
+
+## Deploy on Streamlit Cloud
+
+Replace your repository files with:
+
+- `app.py`
+- `requirements.txt`
+- `README.md`
+
+Then commit to the `main` branch. Streamlit Cloud should redeploy automatically.
+
+## Run locally
+
 ```bash
-pip install -r requirements.txt
-streamlit run app.py
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
 ```
+
+## Recommended Excel columns
+
+| Name | Remark |
+|---|---|
+| Ye Shu Zhen | Nanyang |
+| Koh Guek Ngoo | Bukit Batok |
+
+Repeated names are allowed and receive separate numbered PDF files.
