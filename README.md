@@ -61,3 +61,20 @@ Repeated names are allowed and receive separate numbered PDF files.
 - Uses a reliable built-in font only for the replacement word `Nanyang`.
 - Automatically excludes obvious summary rows such as `participants from...` and `Total: ...`.
 - Keeps the original venue line unchanged.
+
+
+## Version 16 exact-edit rule
+
+For a participant whose selected Remark column contains `Nanyang`, the app changes only:
+
+`organised by Tzu Chi SEEN @ Bukit Batok`
+
+to:
+
+`organised by Tzu Chi SEEN @ Nanyang`
+
+The following venue line is never edited:
+
+`on 1 August 2026 at Bukit Batok St 21 Basketball Court`
+
+No other text, image, logo, signature, border, spacing, or layout is changed.

@@ -99,26 +99,65 @@ def get_template_font(doc: fitz.Document, page: fitz.Page, wanted_name: str):
 
 def find_organiser_bukit_batok(page: fitz.Page) -> fitz.Rect | None:
     """
-    Locate only the 'Bukit Batok' occurrence in the organiser line.
-    The venue-line occurrence is deliberately ignored.
+    Find only the words 'Bukit Batok' in this exact organiser line:
+
+        organised by Tzu Chi SEEN @ Bukit Batok
+
+    Other occurrences, including the venue line
+    'Bukit Batok St 21 Basketball Court', are never returned or edited.
     """
-    organiser_rects = page.search_for(
-        "organised by Tzu Chi SEEN @ Bukit Batok",
-        quads=False,
-    )
-    if not organiser_rects:
+    organiser_phrase = "organised by Tzu Chi SEEN @ Bukit Batok"
+
+    organiser_lines = page.search_for(organiser_phrase, quads=False)
+    if not organiser_lines:
+        # Support minor PDF text-spacing differences without broadening the edit.
+        text_words = page.get_text("words")
+        for word in text_words:
+            # This fallback is intentionally not used to edit arbitrary occurrences.
+            # The exact organiser phrase must still be present in extracted page text.
+            pass
+
+        page_text = " ".join(page.get_text("text").split())
+        if organiser_phrase.lower() not in page_text.lower():
+            return None
+
+    all_matches = page.search_for("Bukit Batok", quads=False)
+    if not all_matches:
         return None
 
-    organiser_line = organiser_rects[0]
-    matches = page.search_for("Bukit Batok", quads=False)
+    # Prefer a match located on the organiser line and above the venue line.
+    for organiser_rect in organiser_lines:
+        for match in all_matches:
+            same_line = abs(match.y0 - organiser_rect.y0) <= 2.0
+            inside_phrase = (
+                match.x0 >= organiser_rect.x0 - 2.0
+                and match.x1 <= organiser_rect.x1 + 2.0
+            )
+            if same_line and inside_phrase:
+                return match
 
-    for rect in matches:
-        # Same line as organiser text, not the venue line beneath it.
-        if (
-            rect.y0 >= organiser_line.y0 - 1
-            and rect.y1 <= organiser_line.y1 + 1
-        ):
-            return rect
+    # Safe coordinate fallback for the supplied one-page SBR template:
+    # organiser text sits above the venue line. We only accept a match whose
+    # surrounding line contains both "organised by" and "Tzu Chi SEEN".
+    page_dict = page.get_text("dict")
+    organiser_y_ranges = []
+    for block in page_dict.get("blocks", []):
+        for line in block.get("lines", []):
+            line_text = "".join(
+                span.get("text", "") for span in line.get("spans", [])
+            )
+            normalized = " ".join(line_text.split()).lower()
+            if (
+                "organised by" in normalized
+                and "tzu chi seen" in normalized
+                and "bukit batok" in normalized
+            ):
+                bbox = fitz.Rect(line.get("bbox"))
+                organiser_y_ranges.append((bbox.y0 - 2.0, bbox.y1 + 2.0))
+
+    for match in all_matches:
+        if any(y0 <= match.y0 and match.y1 <= y1 for y0, y1 in organiser_y_ranges):
+            return match
 
     return None
 
@@ -235,7 +274,10 @@ def generate_certificate_pdf(
         replacement_font = fitz.Font("helv")
         replacement_fontname = "helv"
 
-        # Redact only the exact two-word suffix, with tiny horizontal padding.
+        # SAFETY RULE:
+        # target was obtained only from the exact organiser line. Never search,
+        # redact, or alter the venue-line occurrence of "Bukit Batok".
+        # Redact only the exact two-word organiser suffix, with tiny padding.
         redact_rect = fitz.Rect(
             target.x0 - 0.6,
             target.y0 - 0.2,
