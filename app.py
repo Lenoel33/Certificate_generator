@@ -303,17 +303,15 @@ with st.sidebar:
     data_file = st.file_uploader("Participant list", type=["xlsx", "xls", "xlsm", "ods", "csv", "tsv", "tab", "txt", "json", "docx", "pdf"])
 
     st.header("2. Certificate templates")
-    bukit_template_file = st.file_uploader(
-        "Bukit Batok template (default)",
+    template_files = st.file_uploader(
+        "Upload both templates together",
         type=["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
-        key="bukit_template",
+        accept_multiple_files=True,
+        key="certificate_templates",
+        help="Upload the Bukit Batok and Tzu Chi SEEN @ Nanyang templates in this single uploader.",
     )
-    nanyang_template_file = st.file_uploader(
-        "Tzu Chi SEEN @ Nanyang template",
-        type=["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"],
-        key="nanyang_template",
-    )
-    st.info("Rule: Remark contains 'Nanyang' → Nanyang template. All other rows → Bukit Batok template.")
+    st.caption("Use filenames containing 'Nanyang' for the Nanyang template and 'Bukit' or 'Batok' for the default template. You can correct the assignment below when needed.")
+    st.info("One participant file is used for everyone: Remark contains 'Nanyang' → Nanyang template; every other row → Bukit Batok template.")
 
     st.header("3. Signatures")
     coordinator_file = st.file_uploader("Programme Coordinator signature", type=["png", "jpg", "jpeg"])
@@ -325,9 +323,39 @@ with st.sidebar:
     keep_before_phone = st.checkbox("Keep only name before phone number", value=True)
     skip_blank_names = st.checkbox("Skip blank names", value=True)
 
-if not data_file or not bukit_template_file or not nanyang_template_file:
-    st.info("Upload the participant file and both certificate templates to begin.")
+if not data_file or not template_files:
+    st.info("Upload one participant file and both certificate templates to begin.")
     st.stop()
+
+if len(template_files) != 2:
+    st.error(f"Upload exactly two certificate templates in the single template uploader. Currently uploaded: {len(template_files)}.")
+    st.stop()
+
+# Automatically suggest template roles from filenames, while allowing correction.
+template_names = [f.name for f in template_files]
+def find_suggested_index(words, default):
+    for i, filename in enumerate(template_names):
+        lowered = filename.lower()
+        if any(word in lowered for word in words):
+            return i
+    return default
+
+nanyang_default = find_suggested_index(["nanyang", "seen"], 1)
+bukit_default = find_suggested_index(["bukit", "batok", "glow"], 0)
+if bukit_default == nanyang_default:
+    bukit_default = 1 - nanyang_default
+
+st.subheader("Template assignment")
+tc1, tc2 = st.columns(2)
+with tc1:
+    bukit_name = st.selectbox("Bukit Batok template", template_names, index=bukit_default)
+with tc2:
+    nanyang_choices = [name for name in template_names if name != bukit_name]
+    nanyang_name = st.selectbox("Tzu Chi SEEN @ Nanyang template", nanyang_choices, index=0)
+
+file_by_name = {f.name: f for f in template_files}
+bukit_template_file = file_by_name[bukit_name]
+nanyang_template_file = file_by_name[nanyang_name]
 
 try:
     df = load_table(data_file)
