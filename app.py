@@ -229,21 +229,11 @@ def generate_certificate_pdf(
             (organiser_colour_int & 255) / 255,
         )
 
-        replacement_font_bytes, _ = get_template_font(
-            doc,
-            page,
-            organiser_font_name,
-        )
-        if replacement_font_bytes:
-            replacement_font = fitz.Font(fontbuffer=replacement_font_bytes)
-            page.insert_font(
-                fontname="OrganiserFont",
-                fontbuffer=replacement_font_bytes,
-            )
-            replacement_fontname = "OrganiserFont"
-        else:
-            replacement_font = fitz.Font("helv")
-            replacement_fontname = "helv"
+        # Use a reliable complete built-in font for the replacement word.
+        # The embedded PDF font is a subset and may not expose reusable font
+        # bytes, which previously caused every Nanyang row to fail.
+        replacement_font = fitz.Font("helv")
+        replacement_fontname = "helv"
 
         # Redact only the exact two-word suffix, with tiny horizontal padding.
         redact_rect = fitz.Rect(
@@ -382,7 +372,17 @@ with right:
 working = data.copy()
 working["_Certificate Name"] = working[name_column].map(clean_name)
 working["_Remark Value"] = working[remark_column].fillna("").astype(str)
-working = working[working["_Certificate Name"].str.len() > 0].reset_index(drop=True)
+
+# Remove blank rows and obvious report-summary lines accidentally extracted
+# from the source PDF/Excel. Legitimate participant names are preserved.
+summary_pattern = (
+    r"(?i)^\s*(participants? from|total\s*:|final number of participants|"
+    r"singapore book of records)"
+)
+working = working[
+    (working["_Certificate Name"].str.len() > 0)
+    & (~working["_Certificate Name"].str.contains(summary_pattern, regex=True, na=False))
+].reset_index(drop=True)
 
 if working.empty:
     st.error("No valid participant names were found in the selected Name column.")
@@ -458,7 +458,7 @@ except Exception as exc:
     st.stop()
 
 
-st.caption("Names use a complete bold font and automatically shrink to fit without clipping.")
+st.caption("Names use a complete bold font and automatically shrink to fit without clipping. Summary rows are excluded automatically.")
 
 st.caption(
     "For Nanyang participants, only the organiser-line words 'Bukit Batok' "

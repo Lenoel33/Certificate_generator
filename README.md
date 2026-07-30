@@ -53,3 +53,11 @@ Repeated names are allowed and receive separate numbered PDF files.
 - Names are centred using their measured width.
 - Long names automatically reduce in font size.
 - Direct baseline rendering prevents the first and last letters from being clipped.
+
+
+## Version 15 fixes
+
+- Fixes all Nanyang certificate failures caused by an unavailable embedded subset font.
+- Uses a reliable built-in font only for the replacement word `Nanyang`.
+- Automatically excludes obvious summary rows such as `participants from...` and `Total: ...`.
+- Keeps the original venue line unchanged.
