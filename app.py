@@ -160,31 +160,36 @@ def generate_certificate_pdf(
 
     page = doc[0]
 
-    # Use the embedded Avant Garde font from the certificate where available.
-    font_bytes, _ = get_template_font(doc, page, "AvantGardeMdBT")
-    if font_bytes:
-        certificate_font = fitz.Font(fontbuffer=font_bytes)
-        page.insert_font(fontname="CertFont", fontbuffer=font_bytes)
-        name_fontname = "CertFont"
-    else:
-        certificate_font = fitz.Font("helv")
-        name_fontname = "helv"
+    # Use a complete built-in font for participant names.
+    # Do not reuse the PDF's embedded subset font: subset fonts may not contain
+    # all letters and can display missing characters as square boxes.
+    certificate_font = fitz.Font("hebo")
+    name_fontname = "hebo"
 
-    # Add the participant name to the blank name line.
-    max_name_width = max(20, name_rect.width - 8)
+    # Draw the name directly on a centred baseline instead of using a textbox.
+    # This prevents the first/last letters or descenders from being clipped.
+    max_name_width = max(40, name_rect.width)
     fitted_size = fit_font_size(
         participant_name,
         certificate_font,
         name_font_size,
         max_name_width,
+        minimum_size=12,
     )
-    page.insert_textbox(
-        name_rect,
+    text_width = certificate_font.text_length(
+        participant_name,
+        fontsize=fitted_size,
+    )
+    name_x = name_rect.x0 + (name_rect.width - text_width) / 2
+    # Use the lower edge as the baseline and leave a small safety margin.
+    name_baseline_y = name_rect.y1 - 4
+
+    page.insert_text(
+        (name_x, name_baseline_y),
         participant_name,
         fontname=name_fontname,
         fontsize=fitted_size,
         color=name_colour,
-        align=fitz.TEXT_ALIGN_CENTER,
         overlay=True,
     )
 
@@ -313,11 +318,11 @@ with st.sidebar:
         "Defaults are set for the supplied Singapore Book of Records template."
     )
 
-    name_x0 = st.number_input("Name area left (PDF points)", value=205.0, step=1.0)
-    name_y0 = st.number_input("Name area top (PDF points)", value=493.0, step=1.0)
-    name_x1 = st.number_input("Name area right (PDF points)", value=515.0, step=1.0)
-    name_y1 = st.number_input("Name area bottom (PDF points)", value=548.0, step=1.0)
-    name_font_size = st.slider("Name font size", 18, 44, 27)
+    name_x0 = st.number_input("Name area left (PDF points)", value=145.0, step=1.0)
+    name_y0 = st.number_input("Name area top (PDF points)", value=490.0, step=1.0)
+    name_x1 = st.number_input("Name area right (PDF points)", value=578.0, step=1.0)
+    name_y1 = st.number_input("Name area bottom (PDF points)", value=552.0, step=1.0)
+    name_font_size = st.slider("Name font size", 16, 44, 30)
     name_colour_hex = st.color_picker("Name colour", "#232120")
 
     st.divider()
@@ -452,6 +457,8 @@ except Exception as exc:
     st.error(f"Unable to create the preview: {exc}")
     st.stop()
 
+
+st.caption("Names use a complete bold font and automatically shrink to fit without clipping.")
 
 st.caption(
     "For Nanyang participants, only the organiser-line words 'Bukit Batok' "

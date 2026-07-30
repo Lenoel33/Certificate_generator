@@ -43,3 +43,13 @@ python -m streamlit run app.py
 | Koh Guek Ngoo | Bukit Batok |
 
 Repeated names are allowed and receive separate numbered PDF files.
+
+
+## Version 14 name-rendering fix
+
+- Participant names use PyMuPDF's complete built-in bold Helvetica font.
+- The app no longer reuses a subset font embedded in the PDF.
+- Missing letters will no longer appear as square boxes.
+- Names are centred using their measured width.
+- Long names automatically reduce in font size.
+- Direct baseline rendering prevents the first and last letters from being clipped.
